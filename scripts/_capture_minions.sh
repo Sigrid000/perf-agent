@@ -1,0 +1,15 @@
+#!/system/bin/sh
+rm -rf /data/local/tmp/gpuout /data/misc/perfetto-traces/vivo_minions.perfetto-trace
+COUNTERS='ARM_Mali-G1_GPU_ACTIVE,ARM_Mali-G1_SHADER_CORE_ACTIVE,ARM_Mali-G1_FRAG_ACTIVE,ARM_Mali-G1_TILER_ACTIVE,ARM_Mali-G1_L2_EXT_READ,ARM_Mali-G1_L2_EXT_WRITE,ARM_Mali-G1_FRAG_PRIMITIVES_OUT,ARM_Mali-G1_FRAG_PTILES,ARM_Mali-clock-0'
+nohup /data/local/tmp/gatord --output /data/local/tmp/gpuout -t 55 -L -C "$COUNTERS" -A /system/bin/sleep 55 >/data/local/tmp/gpuout.log 2>&1 &
+sleep 1
+perfetto -c /data/local/tmp/bossroom_capture.cfg --txt -o /data/misc/perfetto-traces/vivo_minions.perfetto-trace >/data/local/tmp/perfetto.log 2>&1
+echo "perfetto_rc=$?"
+sleep 8
+echo '--- apc ---'
+ls -l /data/local/tmp/gpuout.apc/0000000000 2>/dev/null
+echo '--- trace ---'
+ls -l /data/misc/perfetto-traces/vivo_minions.perfetto-trace 2>/dev/null
+echo '--- perfetto.log tail ---'
+tail -5 /data/local/tmp/perfetto.log
+echo done

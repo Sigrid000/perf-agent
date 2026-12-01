@@ -1,0 +1,5 @@
+# Demo runs with Python stdlib only.
+# Optional LLM:
+#   pip install openai    # PERF_AGENT_LLM=openai
+#   pip install openai    # PERF_AGENT_LLM=deepseek  (OpenAI 兼容接口 + DEEPSEEK_API_KEY)
+#   pip install anthropic # PERF_AGENT_LLM=anthropic

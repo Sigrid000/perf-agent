@@ -1,0 +1,54 @@
+# secrets
+.env
+.env.local
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# local / generated
+.tmp/
+outputs/
+*.log
+*.pid
+
+# capture & binary artifacts (too large / device-specific)
+*.dll
+*.so
+*.apk
+*.apc/
+*.perfetto-trace
+*.data
+perf_test.data
+data/sessions/
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# scratch
+Untitled-*.txt
+nonascii_*.txt
+
+# private architecture notes — do not upload
+让AI查游戏掉帧-架构怎么搭.md
+docs/让AI查游戏掉帧-架构怎么搭.md
+**/让AI查游戏掉帧-架构怎么搭.md

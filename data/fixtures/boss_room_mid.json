@@ -1,0 +1,254 @@
+{
+  "frame_budget_ms": 21.66,
+  "description": "合成：中端机 Boss 大招段回归（粒子特效）；高端机一局降频不可用",
+  "sessions": [
+    {
+      "device": "mid",
+      "version": "baseline",
+      "session_id": "baseline1",
+      "scene_segment": "boss_ult",
+      "usable": true,
+      "mean_frame_ms": 18.2,
+      "p95_frame_ms": 22.1,
+      "over_budget_ratio": 0.12,
+      "wait_present_ratio": 0.22,
+      "gpu_read_bw": 120.0,
+      "setpass": 85,
+      "particles": 800,
+      "thermal_throttled": false,
+      "top_functions": [
+        {
+          "name": "Camera.Render",
+          "pct": 18.0
+        },
+        {
+          "name": "SemiTransparentParticles",
+          "pct": 6.0
+        }
+      ],
+      "perf_script_ms": 3.1,
+      "perf_gc_share": 0.04,
+      "perf_measured": true
+    },
+    {
+      "device": "mid",
+      "version": "baseline",
+      "session_id": "baseline2",
+      "scene_segment": "boss_ult",
+      "usable": true,
+      "mean_frame_ms": 18.5,
+      "p95_frame_ms": 22.4,
+      "over_budget_ratio": 0.13,
+      "wait_present_ratio": 0.23,
+      "gpu_read_bw": 122.0,
+      "setpass": 86,
+      "particles": 820,
+      "thermal_throttled": false,
+      "top_functions": [
+        {
+          "name": "Camera.Render",
+          "pct": 18.5
+        },
+        {
+          "name": "SemiTransparentParticles",
+          "pct": 6.2
+        }
+      ],
+      "perf_script_ms": 3.0,
+      "perf_gc_share": 0.04,
+      "perf_measured": true
+    },
+    {
+      "device": "mid",
+      "version": "baseline",
+      "session_id": "baseline3",
+      "scene_segment": "boss_ult",
+      "usable": true,
+      "mean_frame_ms": 18.0,
+      "p95_frame_ms": 21.9,
+      "over_budget_ratio": 0.11,
+      "wait_present_ratio": 0.21,
+      "gpu_read_bw": 118.0,
+      "setpass": 84,
+      "particles": 790,
+      "thermal_throttled": false,
+      "top_functions": [
+        {
+          "name": "Camera.Render",
+          "pct": 17.8
+        },
+        {
+          "name": "SemiTransparentParticles",
+          "pct": 5.9
+        }
+      ],
+      "perf_script_ms": 3.2,
+      "perf_gc_share": 0.05,
+      "perf_measured": true
+    },
+    {
+      "device": "mid",
+      "version": "current",
+      "session_id": "session1",
+      "scene_segment": "boss_ult",
+      "usable": true,
+      "mean_frame_ms": 28.5,
+      "p95_frame_ms": 36.0,
+      "over_budget_ratio": 0.41,
+      "wait_present_ratio": 0.52,
+      "gpu_read_bw": 210.0,
+      "setpass": 140,
+      "particles": 4200,
+      "thermal_throttled": false,
+      "top_functions": [
+        {
+          "name": "Camera.Render",
+          "pct": 16.0
+        },
+        {
+          "name": "SemiTransparentParticles",
+          "pct": 22.0
+        },
+        {
+          "name": "FullscreenSoftParticle",
+          "pct": 14.0
+        }
+      ],
+      "perf_script_ms": 3.3,
+      "perf_gc_share": 0.045,
+      "perf_measured": true
+    },
+    {
+      "device": "mid",
+      "version": "current",
+      "session_id": "session2",
+      "scene_segment": "boss_ult",
+      "usable": true,
+      "mean_frame_ms": 29.1,
+      "p95_frame_ms": 37.2,
+      "over_budget_ratio": 0.44,
+      "wait_present_ratio": 0.55,
+      "gpu_read_bw": 218.0,
+      "setpass": 145,
+      "particles": 4500,
+      "thermal_throttled": false,
+      "top_functions": [
+        {
+          "name": "Camera.Render",
+          "pct": 15.5
+        },
+        {
+          "name": "SemiTransparentParticles",
+          "pct": 23.0
+        },
+        {
+          "name": "FullscreenSoftParticle",
+          "pct": 15.0
+        }
+      ],
+      "perf_script_ms": 3.2,
+      "perf_gc_share": 0.04,
+      "perf_measured": true
+    },
+    {
+      "device": "mid",
+      "version": "current",
+      "session_id": "session3",
+      "scene_segment": "boss_ult",
+      "usable": true,
+      "mean_frame_ms": 27.8,
+      "p95_frame_ms": 35.5,
+      "over_budget_ratio": 0.39,
+      "wait_present_ratio": 0.5,
+      "gpu_read_bw": 205.0,
+      "setpass": 138,
+      "particles": 4100,
+      "thermal_throttled": false,
+      "top_functions": [
+        {
+          "name": "Camera.Render",
+          "pct": 16.2
+        },
+        {
+          "name": "SemiTransparentParticles",
+          "pct": 21.0
+        },
+        {
+          "name": "FullscreenSoftParticle",
+          "pct": 13.5
+        }
+      ],
+      "perf_script_ms": 3.4,
+      "perf_gc_share": 0.05,
+      "perf_measured": true
+    },
+    {
+      "device": "high",
+      "version": "baseline",
+      "session_id": "baseline1",
+      "scene_segment": "boss_ult",
+      "usable": true,
+      "mean_frame_ms": 12.0,
+      "p95_frame_ms": 14.5,
+      "over_budget_ratio": 0.02,
+      "wait_present_ratio": 0.1,
+      "gpu_read_bw": 150.0,
+      "setpass": 90,
+      "particles": 900,
+      "thermal_throttled": false,
+      "top_functions": [
+        {
+          "name": "Camera.Render",
+          "pct": 14.0
+        }
+      ],
+      "perf_script_ms": 2.5,
+      "perf_gc_share": 0.03,
+      "perf_measured": true
+    },
+    {
+      "device": "high",
+      "version": "current",
+      "session_id": "session1",
+      "scene_segment": "boss_ult",
+      "usable": true,
+      "mean_frame_ms": 13.5,
+      "p95_frame_ms": 16.0,
+      "over_budget_ratio": 0.05,
+      "wait_present_ratio": 0.18,
+      "gpu_read_bw": 180.0,
+      "setpass": 110,
+      "particles": 2000,
+      "thermal_throttled": false,
+      "top_functions": [
+        {
+          "name": "Camera.Render",
+          "pct": 13.0
+        }
+      ],
+      "perf_script_ms": 2.6,
+      "perf_gc_share": 0.03,
+      "perf_measured": true
+    },
+    {
+      "device": "high",
+      "version": "current",
+      "session_id": "session3",
+      "scene_segment": "boss_ult",
+      "usable": false,
+      "unusable_reason": "开局即烫，后半程高概率降频，QA 标记重测",
+      "mean_frame_ms": 40.0,
+      "p95_frame_ms": 55.0,
+      "over_budget_ratio": 0.7,
+      "wait_present_ratio": 0.6,
+      "gpu_read_bw": 100.0,
+      "setpass": 100,
+      "particles": 4000,
+      "thermal_throttled": true,
+      "top_functions": [],
+      "perf_script_ms": 3.0,
+      "perf_gc_share": 0.04,
+      "perf_measured": true
+    }
+  ]
+}

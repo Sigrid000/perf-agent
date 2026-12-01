@@ -1,0 +1,45 @@
+# Boss Room Android IL2CPP — perf-agent-mvp
+project_name: BossRoom
+package_name: "com.Unity.com.unity.multiplayer.samples.coop"
+
+artifacts:
+  apk_baseline: "D:/BossRoom/Builds/Android/BossRoom-Android.apk"
+  apk_new: "D:/BossRoom/Builds/Android/BossRoom-Android-new.apk"
+  symbols_zip: "D:/BossRoom/Builds/Android/BossRoom-Android-il2cpp-symbols.zip"
+
+tools:
+  root: "D:/AndroidPerfTools"
+  adb: "D:/AndroidPerfTools/platform-tools/adb.exe"
+  simpleperf_android: "D:/AndroidPerfTools/simpleperf/bin/android/arm64/simpleperf"
+  simpleperf_win: "D:/AndroidPerfTools/simpleperf/bin/windows/x86_64/simpleperf.exe"
+  trace_processor: "D:/AndroidPerfTools/Perfetto/trace_processor_shell.exe"
+  perfetto_config: "configs/bossroom_capture.cfg"
+  snapdragon_exe: "D:/AndroidPerfTools/Snapdragon Profiler/SnapdragonProfiler.exe"
+  snapdragon_launch: "D:/AndroidPerfTools/launch-sdp-CLEAN.ps1"
+  perfetto_ui: "https://ui.perfetto.dev"
+
+frame_budget:
+  target_fps: 30
+  budget_ms: 21.66
+  hard_budget_ms: 33.33
+
+quality:
+  simpleperf_min_samples: 200
+  require_unity_thread: true
+  clock_sync_hit_rate_min: 0.99
+
+# A7 校准：LateUpdate 渲染统计（fs.dc/fs.setpass/fs.particles）相对逻辑帧的偏移。
+# 用 FsDcCalibration 探针跑一次采集，再用 `python -m perf_agent.ingest.fs_calibrate`
+# 从 trace 测出真实值，回填到 frame_stat_offset_frames。Probe 端也应同步到 fsprobe.cfg。
+fs_probe:
+  # 默认 1：渲染统计滞后 1 帧（frame N 的渲染统计在 frame N+1 的 LateUpdate 才可读）。
+  frame_stat_offset_frames: 1
+  calibration:
+    enabled: false           # 标定采集专用；默认关，避免污染正常抓取
+    spawn_frame: 600         # 在第 K 帧注入
+    object_count: 100        # 注入物体数（≈ fs.dc 跳变量）
+    hold_frames: 2           # 保持帧数后销毁
+
+paths:
+  sessions: "data/sessions"
+  captures: "D:/AndroidPerfTools/frame-drop-agent/data/sessions"
