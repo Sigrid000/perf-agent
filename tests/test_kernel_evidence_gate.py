@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from perf_agent.kernel.loop import _validate_conclusion  # noqa: E402
+from perf_agent.kernel.loop import _apply_llm_facts, _validate_conclusion  # noqa: E402
 from perf_agent.kernel.planner import PlanStep  # noqa: E402
 from perf_agent.models import Branch, Evidence, FactBoard  # noqa: E402
 
@@ -136,3 +136,22 @@ def test_cpu_conclusion_mentioning_waitpresent_exclusion_is_accepted():
     )
     ok, _ = _validate_conclusion(step, toolkit, FactBoard(), Branch.CPU)
     assert ok is True
+
+
+def test_apply_llm_facts_drops_zero_evidence_confirm_and_exclude():
+    """confirm/exclude 零有效证据 = 无效断言，直接丢弃；pending 允许无证据。"""
+    evidence = [_ev("ev_1", "compare_wait_present", {"wait_present_ratio": 0.5})]
+    board = FactBoard()
+    facts = [
+        {"op": "confirm", "text": "无证据的确认", "evidence_ids": []},
+        {"op": "confirm", "text": "全是假编号的确认", "evidence_ids": ["ev_999"]},
+        {"op": "exclude", "text": "无证据的排除", "evidence_ids": []},
+        {"op": "confirm", "text": "有证据的确认", "evidence_ids": ["ev_1"]},
+        {"op": "pending", "text": "允许无证据的假设", "evidence_ids": []},
+    ]
+    _apply_llm_facts(board, facts, evidence)
+
+    assert [f.text for f in board.confirmed] == ["有证据的确认"]
+    assert board.confirmed[0].evidence_ids == ["ev_1"]
+    assert board.excluded == []
+    assert [f.text for f in board.pending] == ["允许无证据的假设"]

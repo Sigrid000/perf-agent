@@ -144,6 +144,8 @@ class SuspiciousRange:
     triage_hint: str
     branch: Branch
     delta_summary: dict[str, float] = field(default_factory=dict)
+    # 项目帧预算（ms/帧），用于上下文静态区展示与「超预算帧」口径一致化。
+    frame_budget_ms: float = 0.0
 
 
 @dataclass
@@ -195,3 +197,93 @@ class KernelResult:
     chain: CausalChain | None = None
     message: str = ""
     rounds: int = 0
+
+
+def to_session_summary(s: SessionMetrics) -> dict[str, Any]:
+    """把 SessionMetrics 转成固定口径、类型稳定的摘要字典。
+
+    用于每局输出摘要 JSON，便于将来 json2parquet.py 直接转 Parquet 喂 DuckDB，
+    而不需要改分析逻辑。字段名、顺序、类型一经确定就不再随意变更。
+    """
+    return {
+        # ---- 身份（字符串）----
+        "device": str(s.device),
+        "version": str(s.version),
+        "session_id": str(s.session_id),
+        "scene_segment": str(s.scene_segment),
+        "scene_key": str(s.scene_key),
+        "pair_id": str(getattr(s, "pair_id", "")),
+        # ---- 可用性（布尔 / 字符串）----
+        "usable": bool(s.usable),
+        "unusable_reason": str(s.unusable_reason or ""),
+        # ---- 帧指标（float / int）----
+        "mean_frame_ms": float(s.mean_frame_ms),
+        "p95_frame_ms": float(s.p95_frame_ms),
+        "over_budget_ratio": float(s.over_budget_ratio),
+        "frame_budget_ms": float(s.frame_budget_ms),
+        "frame_count": int(s.frame_count),
+        "long_frame_count": int(s.long_frame_count),
+        "long_frame_threshold_ms": float(s.long_frame_threshold_ms),
+        # ---- 等待占比（float，0..1）----
+        "wait_present_ratio": float(s.wait_present_ratio),
+        "wait_commands_ratio": float(s.wait_commands_ratio),
+        "loading_overlap_ratio": float(s.loading_overlap_ratio),
+        "runnable_ratio": float(s.runnable_ratio),
+        "long_frame_wait_ratio": float(s.long_frame_wait_ratio),
+        "long_frame_wait_present_ratio": float(s.long_frame_wait_present_ratio),
+        "long_frame_wait_gpu_ratio": float(s.long_frame_wait_gpu_ratio),
+        "long_frame_present_normal_ratio": float(s.long_frame_present_normal_ratio),
+        "present_idle_ratio": float(s.present_idle_ratio),
+        # ---- 渲染计数器（float / int）----
+        "fs_dc_avg": float(s.fs_dc_avg),
+        "fs_batches_avg": float(s.fs_batches_avg),
+        "fs_tris_avg": float(s.fs_tris_avg),
+        "fs_verts_avg": float(s.fs_verts_avg),
+        "fs_chars_avg": float(s.fs_chars_avg),
+        "fs_skinned_avg": float(s.fs_skinned_avg),
+        "setpass": float(s.setpass),
+        "particles": float(s.particles),
+        "fs_dc_over_budget": float(s.fs_dc_over_budget),
+        "fs_setpass_over_budget": float(s.fs_setpass_over_budget),
+        "fs_particles_over_budget": float(s.fs_particles_over_budget),
+        "fs_aligned_frames": int(s.fs_aligned_frames),
+        "fs_offset_frames": int(s.fs_offset_frames),
+        # ---- Perf 归因（float / int / bool）----
+        "perf_measured": bool(s.perf_measured),
+        "perf_sample_total": int(s.perf_sample_total),
+        "perf_sample_assigned": int(s.perf_sample_assigned),
+        "perf_frame_count": int(s.perf_frame_count),
+        "perf_over_budget_samples": int(s.perf_over_budget_samples),
+        "perf_script_share": float(s.perf_script_share),
+        "perf_gc_share": float(s.perf_gc_share),
+        "perf_symbol_coverage": float(s.perf_symbol_coverage),
+        "perf_script_ms": float(s.perf_script_ms),
+        # ---- GPU 指标（float）----
+        "gpu_read_bw": float(s.gpu_read_bw),
+        "gpu_busy_avg": float(s.gpu_busy_avg),
+        "gpu_freq_min": float(s.gpu_freq_min),
+        "gpu_shader_active": float(s.gpu_shader_active),
+        "gpu_shader_ratio": float(s.gpu_shader_ratio),
+        # ---- 热/频率/内存（float / bool / 字符串）----
+        "thermal_throttled": bool(s.thermal_throttled),
+        "thermal_peak_c": float(s.thermal_peak_c),
+        "cpu_freq_ratio": float(s.cpu_freq_ratio),
+        "memory_pressure": float(s.memory_pressure),
+        "thermal_status": str(s.thermal_status),
+        # ---- 显示帧对齐（int / float）----
+        "display_frame_joined": int(s.display_frame_joined),
+        "display_jank_frames": int(s.display_jank_frames),
+        "display_jank_ratio": float(s.display_jank_ratio),
+        "display_on_time_ratio": float(s.display_on_time_ratio),
+        # ---- 元数据（字符串）----
+        "trace_path": str(s.trace_path),
+        "trace_content_hash": str(s.trace_content_hash),
+        "frame_source": str(s.frame_source),
+        "perf_source": str(s.perf_source),
+        "gpu_source": str(s.gpu_source),
+        "gpu_fill_missing": str(s.gpu_fill_missing),
+        "clock_hit_rate": float(s.clock_hit_rate if s.clock_hit_rate is not None else 0.0),
+        "fs_offset_source": str(s.fs_offset_source),
+        # ---- 附注（字符串列表）----
+        "notes": [str(n) for n in (s.notes or [])],
+    }

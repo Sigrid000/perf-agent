@@ -7,16 +7,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from perf_agent.kernel.loop import run_kernel
+from perf_agent.kernel.loop import run_kernel_directions
 from perf_agent.models import SessionMetrics
-from perf_agent.report import render_report
+from perf_agent.report import render_multi_report
 from perf_agent.shell.pipeline import run_shell
 
 
 def load_sessions(path: Path) -> tuple[list[SessionMetrics], float]:
     raw = json.loads(path.read_text(encoding="utf-8"))
     sessions = [SessionMetrics(**row) for row in raw["sessions"]]
-    return sessions, float(raw.get("frame_budget_ms", 21.66))
+    return sessions, float(raw.get("frame_budget_ms", 10.83))
 
 
 def main() -> int:
@@ -28,18 +28,18 @@ def main() -> int:
     for n in shell.notes:
         print(" -", n)
 
-    kernel = None
-    target = shell.ranges[0] if shell.ranges else None
-    if target:
-        print(f"\n=== KERNEL on {target.pair_id} ({target.branch.value}) ===")
-        kernel = run_kernel(sessions, target)
-        print(" status:", kernel.status)
-        print(" message:", kernel.message)
-        print(" evidence:", [e.evidence_id for e in kernel.evidence])
+    # B9 方向间编排：遍历所有可疑区间，每个方向独立跑内核（清空窗口再重组）。
+    directions = run_kernel_directions(sessions, shell.ranges)
+    if directions:
+        for i, (target, kernel) in enumerate(directions, start=1):
+            print(f"\n=== 方向 {i}: {target.pair_id} ({target.branch.value}) ===")
+            print(" status:", kernel.status)
+            print(" message:", kernel.message)
+            print(" evidence:", [e.evidence_id for e in kernel.evidence])
     else:
         print("\nNo suspicious range for kernel.")
 
-    report = render_report(shell, target, kernel)
+    report = render_multi_report(shell, directions)
     out = ROOT / "outputs" / "report.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(report, encoding="utf-8")

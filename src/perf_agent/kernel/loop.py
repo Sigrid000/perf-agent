@@ -502,18 +502,25 @@ def run_kernel(
 
 
 def _apply_llm_facts(board: FactBoard, facts: list[dict], evidence) -> None:
-    """LLM 驱动的事实板更新：只采纳真实存在的 evidence_id，防止编造。"""
+    """LLM 驱动的事实板更新：只采纳真实存在的 evidence_id，防止编造。
+
+    - confirm / exclude 都是「对世界状态的断言」，必须挂至少一条真实证据；
+      过滤后零有效证据 = 无效断言，直接丢弃（不静默降级成待验证，避免污染
+      推测板与下一轮上下文、也避免奖励模型乱发无证据断言）。
+    - pending 是假设/猜想，允许暂时无证据。
+    """
     known = {e.evidence_id for e in evidence}
     for f in facts:
-        ids = [e for e in (f.get("evidence_ids") or []) if e in known]
-        item = FactItem(text=str(f.get("text", "")), evidence_ids=ids)
         op = f.get("op")
-        if op == "confirm":
-            board.confirmed.append(item)
-        elif op == "exclude":
-            board.excluded.append(item)
-        else:
-            board.pending.append(item)
+        ids = [e for e in (f.get("evidence_ids") or []) if e in known]
+        text = str(f.get("text", ""))
+        if op in {"confirm", "exclude"}:
+            if not ids:
+                continue
+            item = FactItem(text=text, evidence_ids=ids)
+            (board.confirmed if op == "confirm" else board.excluded).append(item)
+        else:  # pending：假设，允许暂时无证据
+            board.pending.append(FactItem(text=text, evidence_ids=ids))
 
 
 def _update_board_from_evidence(board: FactBoard, step: PlanStep, ev) -> None:
@@ -843,3 +850,53 @@ def _update_board_from_evidence(board: FactBoard, step: PlanStep, ev) -> None:
     # clear pending that were just tested
     if step.hypothesis:
         board.pending = [p for p in board.pending if step.hypothesis not in p.text]
+
+
+def run_kernel_directions(
+    sessions: list[SessionMetrics],
+    ranges: list[SuspiciousRange],
+    *,
+    max_rounds: int = 8,
+    runlog: Any | None = None,
+    store: Any | None = None,
+    checkpoint_root: str | Path | None = None,
+) -> list[tuple[SuspiciousRange, KernelResult]]:
+    """B9 方向间编排：一个方向查完，用**全新的** board / evidence / 上下文跑下一个方向。
+
+    run_kernel 每次调用都会新建 ReadOnlyToolkit 与 FactBoard，而 build_context 本就是
+    「每轮从 store 无状态重建」——所以遍历多个区间天然等价于「方向间清空窗口再重组」，
+    方向之间不残留任何上一方向的推理上下文（只有 append-only 的 runlog/store 共享）。
+    """
+    results: list[tuple[SuspiciousRange, KernelResult]] = []
+    for i, rng in enumerate(ranges):
+        ckpt = None
+        if checkpoint_root is not None:
+            safe = re.sub(r"[^0-9A-Za-z_.-]+", "_", rng.pair_id) or f"dir{i + 1}"
+            ckpt = Path(checkpoint_root) / f"{i + 1:02d}_{safe}"
+        if runlog is not None:
+            runlog.event(
+                "direction_start",
+                direction=i + 1,
+                pair_id=rng.pair_id,
+                branch=rng.branch.value,
+                device=rng.device,
+                scene_segment=rng.scene_segment,
+            )
+        kernel = run_kernel(
+            sessions,
+            rng,
+            max_rounds=max_rounds,
+            runlog=runlog,
+            store=store,
+            checkpoint_dir=ckpt,
+        )
+        if runlog is not None:
+            runlog.event(
+                "direction_done",
+                direction=i + 1,
+                pair_id=rng.pair_id,
+                status=kernel.status,
+                rounds=kernel.rounds,
+            )
+        results.append((rng, kernel))
+    return results

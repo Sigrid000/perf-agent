@@ -17,4 +17,4 @@ PERFETTO_CFG = CONFIGS / "bossroom_capture.cfg"
 
 PACKAGE = "com.Unity.com.unity.multiplayer.samples.coop"
 APK_BASELINE = Path(r"D:\BossRoom\Builds\Android\BossRoom-Android.apk")
-BUDGET_MS = 21.66
+BUDGET_MS = 10.83

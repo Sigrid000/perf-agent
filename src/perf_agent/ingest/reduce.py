@@ -31,9 +31,51 @@ from perf_agent.ingest.perf_frames import (
 from perf_agent.ingest.simpleperf import report_dsos
 from perf_agent.ingest.snapdragon import CounterSample, aggregate_window, find_csvs, parse_csv
 from perf_agent.ingest.streamline import find_streamline_csv, has_apc_capture, parse_streamline_csv
-from perf_agent.ingest.trace_processor import TraceProcessorError, query_csv
+from perf_agent.ingest.trace_processor import TraceProcessorError, query_csv as _tp_qc
+from perf_agent.ingest.fssession import FsSession
 from perf_agent.models import SessionMetrics
 
+
+# ── A10：让 reduce.py 走 warm session + 读 fs_* 固定口径视图 ──
+# 激活一个 trace 的 warm session 后，所有查询复用同一个已加载 trace 的进程
+# （trace 只解析一次），能查 fs_* 视图的查询直接查视图，其余仍查标准库原始表。
+_ACTIVE_SESSIONS: dict[str, FsSession] = {}
+
+
+def _trace_key(trace: Path) -> str:
+    return str(Path(trace).resolve())
+
+
+def _has_session(trace: Path) -> bool:
+    return _trace_key(trace) in _ACTIVE_SESSIONS
+
+
+def _activate_session(trace: Path, tp: Path | None) -> None:
+    """为当前 trace 启动/复用 warm session，并建立一次 fs_* 视图。失败则全程回退。"""
+    try:
+        sess = FsSession.get(Path(tp or TRACE_PROCESSOR), trace)
+        _ACTIVE_SESSIONS[_trace_key(trace)] = sess
+    except TraceProcessorError:
+        _ACTIVE_SESSIONS.pop(_trace_key(trace), None)
+
+
+def _deactivate_session(trace: Path) -> None:
+    _ACTIVE_SESSIONS.pop(_trace_key(trace), None)
+
+
+def query_csv(trace: Path, sql: str, *, tp: Path | None = None) -> list[dict[str, str]]:
+    """优先走 warm session（trace 只解析一次、fs_* 视图可用）；无 session 时退化为一次性 _tp_qc。"""
+    sess = _ACTIVE_SESSIONS.get(_trace_key(trace))
+    if sess is not None:
+        try:
+            return sess.query(sql)
+        except TraceProcessorError:
+            pass
+    return _tp_qc(trace, sql, tp=Path(tp or TRACE_PROCESSOR))
+
+
+# 兼容个别已改写为 _q_exec 的调用点。
+_q_exec = query_csv
 # 热/降频判定阈值（不依赖 PerfDog：信号全部来自本机 atrace "freq" 采到的
 # cpufreq/gpufreq counter + GPU Busy + 掉帧率，本机采集即可算）。
 FREQ_THROTTLE_RATIO = 0.85  # 频率占峰比 / 后半 vs 前半 低于此值视为「明显偏低」
@@ -213,7 +255,7 @@ def _read_clock_snapshot(trace: Path, *, tp: Path) -> tuple[int | None, int | No
         "SELECT * FROM clock_snapshot ORDER BY ts LIMIT 500",
     ):
         try:
-            rows = query_csv(trace, sql, tp=tp)
+            rows = _q_exec(trace, sql, tp=tp)
         except TraceProcessorError:
             continue
         realtime, monotonic = _parse_clock_rows(rows)
@@ -229,7 +271,7 @@ def _trace_start_boottime(trace: Path, *, tp: Path) -> int:
         "SELECT MIN(ts) AS ts FROM clock_snapshot",
     ):
         try:
-            rows = query_csv(trace, sql, tp=tp)
+            rows = _q_exec(trace, sql, tp=tp)
         except TraceProcessorError:
             continue
         if rows and rows[0].get("ts") not in (None, "", "[NULL]"):
@@ -466,6 +508,42 @@ def _segments_from_fs_seg(
     `fs.seg` 是阶跃计数器：某个值持续有效直到下一次写入。旧实现只取最后一个值，
     于是「一局里 boss_ult 出现两次」被压成一段，跨采集对比也无从区分第一次和第二次。
     """
+    if _has_session(trace):
+        # 读 fs_segment 固定口径视图（段区间 + 出现次序），口径与原始表展开一致。
+        try:
+            rows = query_csv(
+                trace,
+                "SELECT start_ns, end_ns, seg_id, occurrence FROM fs_segment ORDER BY start_ns",
+                tp=tp,
+            )
+        except TraceProcessorError:
+            return []
+        seg_out: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                start_ns = int(float(row["start_ns"]))
+                seg_id = int(float(row["seg_id"]))
+                occurrence = int(float(row["occurrence"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            end_raw = row.get("end_ns")
+            end_ns = (
+                int(float(end_raw))
+                if end_raw not in (None, "", "NULL", "[NULL]")
+                else capture_end_ns
+            )
+            name = FS_SEGMENT_NAMES.get(seg_id, f"seg{seg_id}")
+            seg_out.append(
+                {
+                    "name": name,
+                    "seg_id": seg_id,
+                    "occurrence": occurrence,
+                    "key": segment_key(name, occurrence),
+                    "start_ns": start_ns,
+                    "end_ns": end_ns,
+                }
+            )
+        return seg_out
     try:
         rows = query_csv(
             trace,
@@ -535,21 +613,37 @@ def _fill_segment_stats(
 
 
 def _counter_stats(trace: Path, prefix: str, *, tp: Path) -> dict[str, dict[str, float]]:
-    rows = query_csv(
-        trace,
-        f"""
-        SELECT ct.name AS name,
-               COUNT(*) AS n,
-               AVG(c.value) AS avg_value,
-               MIN(c.value) AS min_value,
-               MAX(c.value) AS max_value
-        FROM counter c
-        JOIN counter_track ct ON c.track_id = ct.id
-        WHERE ct.name LIKE '{prefix}%'
-        GROUP BY ct.name
-        """,
-        tp=tp,
-    )
+    if prefix == "fs." and _has_session(trace):
+        # 读 fs_counter 固定口径视图（全部 fs.* 计数器采样），口径与原始表一致。
+        rows = query_csv(
+            trace,
+            """
+            SELECT name AS name,
+                   COUNT(*) AS n,
+                   AVG(value) AS avg_value,
+                   MIN(value) AS min_value,
+                   MAX(value) AS max_value
+            FROM fs_counter
+            GROUP BY name
+            """,
+            tp=tp,
+        )
+    else:
+        rows = query_csv(
+            trace,
+            f"""
+            SELECT ct.name AS name,
+                   COUNT(*) AS n,
+                   AVG(c.value) AS avg_value,
+                   MIN(c.value) AS min_value,
+                   MAX(c.value) AS max_value
+            FROM counter c
+            JOIN counter_track ct ON c.track_id = ct.id
+            WHERE ct.name LIKE '{prefix}%'
+            GROUP BY ct.name
+            """,
+            tp=tp,
+        )
     out: dict[str, dict[str, float]] = {}
     for row in rows:
         name = row.get("name") or ""
@@ -566,6 +660,40 @@ def _counter_stats(trace: Path, prefix: str, *, tp: Path) -> dict[str, dict[str,
 
 def _get_fs_frames(trace: Path, *, tp: Path) -> tuple[list[FrameWindow], dict[str, dict[str, float]]]:
     """Prefer FsProbe fs.frame counter ticks: they survive release IL2CPP builds."""
+    if _has_session(trace):
+        try:
+            rows = query_csv(
+                trace,
+                "SELECT frame_seq, ts_ns, dur_ns FROM fs_frame_window ORDER BY ts_ns",
+                tp=tp,
+            )
+        except TraceProcessorError:
+            rows = []
+        parsed: list[tuple[int, int | None]] = []  # (ts_ns, dur_ns or None)
+        parsed_durs: list[int] = []
+        for row in rows:
+            try:
+                ts = int(float(row["ts_ns"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            dur_raw = row.get("dur_ns")
+            dur = (
+                int(float(dur_raw))
+                if dur_raw not in (None, "", "NULL", "[NULL]")
+                else None
+            )
+            parsed.append((ts, dur))
+            if dur is not None and dur > 0:
+                parsed_durs.append(dur)
+        median_interval = int(statistics.median(parsed_durs)) if parsed_durs else 0
+        frames: list[FrameWindow] = []
+        for ts, dur in parsed:
+            d = dur if dur is not None and dur > 0 else median_interval
+            if d > 0:
+                frames.append(FrameWindow(ts_ns=ts, dur_ns=d))
+        return frames, _counter_stats(trace, "fs.", tp=tp)
+
+    # 原始表路径（无 warm session）：fs.frame counter ticks，遇到 NULL end 时退化成中位数间隔。
     rows = query_csv(
         trace,
         """
@@ -630,17 +758,29 @@ def _fs_counter_series(trace: Path, names: list[str], *, tp: Path) -> list[tuple
         return []
     placeholders = ",".join(f"'{n}'" for n in names)
     try:
-        rows = query_csv(
-            trace,
-            f"""
-            SELECT c.ts AS ts, ct.name AS name, c.value AS value
-            FROM counter c
-            JOIN counter_track ct ON c.track_id = ct.id
-            WHERE ct.name IN ({placeholders})
-            ORDER BY c.ts
-            """,
-            tp=tp,
-        )
+        if _has_session(trace):
+            rows = query_csv(
+                trace,
+                f"""
+                SELECT ts_ns AS ts, name, value
+                FROM fs_counter
+                WHERE name IN ({placeholders})
+                ORDER BY ts_ns
+                """,
+                tp=tp,
+            )
+        else:
+            rows = query_csv(
+                trace,
+                f"""
+                SELECT c.ts AS ts, ct.name AS name, c.value AS value
+                FROM counter c
+                JOIN counter_track ct ON c.track_id = ct.id
+                WHERE ct.name IN ({placeholders})
+                ORDER BY c.ts
+                """,
+                tp=tp,
+            )
     except TraceProcessorError:
         return []
     merged: dict[int, dict[str, float]] = {}
@@ -746,6 +886,9 @@ def _fs_token_by_frame(trace: Path, *, tp: Path) -> dict[int, int]:
             cur_token = val
         elif name == "fs.frame_token_for" and cur_token and val > 0:
             out[val] = cur_token
+            # 用掉即清空：防止同一个 token 被误绑到多个应用帧（例如出现连续
+            # 两个 fs.frame_token_for 却没有新的 fs.frame_token 时）。
+            cur_token = None
     return out
 
 
@@ -1444,6 +1587,9 @@ def ingest_session_dir(
     trace = root / "system.perfetto-trace"
     if not trace.exists():
         raise IngestError(f"missing Perfetto trace: {trace}")
+    # A10：为这份归档启动 warm session（trace 只解析一次），并建立 fs_* 视图；
+    # 之后本条链路的所有查询复用该会话，能读视图的读视图，否则查标准库原始表。
+    _activate_session(trace, tp)
     package = str(meta.get("package", "com.Unity.com.unity.multiplayer.samples.coop"))
     notes: list[str] = []
     try:
@@ -2012,9 +2158,13 @@ def ingest_session_dir(
         perf_measured=perf_measured,
         perf_symbol_coverage=perf_symbol_coverage,
         symbol_coverage_min=SYMBOL_COVERAGE_MIN,
+        frame_source=frame_source,
+        device=device,
     )
     for reason in quality.get("reasons", []):
         notes.append(f"质量门槛: {reason}")
+    for warn in quality.get("warnings", []):
+        notes.append(f"数据健身度: {warn}")
 
     clock_alignment_failed = bool(clock_stats_blocking)
     # 正式包未配符号：perf 已采样但符号覆盖率过低 → 无法归因到 C# 方法，校验不通过。

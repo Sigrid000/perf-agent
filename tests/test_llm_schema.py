@@ -111,6 +111,36 @@ def test_build_context_fixed_order_and_budget():
     assert len(text) <= budget.max_chars
 
 
+def test_build_context_folds_old_evidence_into_placeholder():
+    """B9 方向内：只留最近 max_recent_evidence 条明细，更早的折叠成单行占位。"""
+    evidence = [
+        Evidence(f"ev_{i}", "compare_gpu_stats", "h", f"summary {i}", {"gpu_busy": float(i)})
+        for i in range(1, 11)
+    ]
+    budget = ContextBudget(max_chars=20000, max_recent_evidence=4, compress_after=100)
+    text = build_context(_suspicious(), "MANUAL", FactBoard(), evidence, ["compare_gpu_stats"], budget=budget)
+    # 折叠占位出现，且只保留最近 4 条明细（ev_7..ev_10）
+    assert "已折叠更早证据 6 条" in text
+    assert "[ev_10]" in text and "[ev_7]" in text
+    assert "[ev_6]" not in text and "[ev_1]" not in text
+
+
+def test_build_context_compresses_to_state_summary_when_huge():
+    """B9 最后手段：折叠明细超过阈值 → 用保留四项的压缩摘要替代占位。"""
+    evidence = [
+        Evidence(f"ev_{i}", "compare_wait_present", "h", f"s {i}", {"wait_present_ratio": 0.5})
+        for i in range(1, 12)
+    ]
+    board = FactBoard(pending=[FactItem(text="待验证: Shader 编译", expected_if_true="x")])
+    budget = ContextBudget(max_chars=20000, max_recent_evidence=4, compress_after=5)
+    text = build_context(_suspicious(), "MANUAL", board, evidence, ["compare_wait_present"], budget=budget)
+    assert "压缩摘要" in text
+    assert "方向：" in text and "对比两局：b vs c" in text
+    assert "已试查询" in text and "未答/待验证" in text
+    # 关键读数 digest：折叠明细的数字不能丢
+    assert "关键读数" in text and "wait_present_ratio=0.5" in text
+
+
 def test_sub_agent_only_gets_its_slice():
     evidence = [
         Evidence("ev_1", "compare_gpu_stats", "h", "gpu", {}),

@@ -1,5 +1,5 @@
 {
-  "frame_budget_ms": 21.66,
+  "frame_budget_ms": 10.83,
   "description": "合成：中端机 Boss 大招段回归（粒子特效）；高端机一局降频不可用",
   "sessions": [
     {

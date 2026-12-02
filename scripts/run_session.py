@@ -9,10 +9,11 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from perf_agent.ingest.reduce import IngestError, ingest_session_dir
 from perf_agent.ingest.sources import attach_gpu_sources
+from perf_agent.ingest.summary import write_session_summaries
 from perf_agent.guard.evidence_store import EvidenceStore
 from perf_agent.guard.runlog import RunLog
-from perf_agent.kernel.loop import run_kernel
-from perf_agent.report import render_report
+from perf_agent.kernel.loop import run_kernel_directions
+from perf_agent.report import render_multi_report
 from perf_agent.shell.pipeline import run_shell
 
 
@@ -20,7 +21,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Analyze real Boss Room capture directories")
     parser.add_argument("session_dirs", nargs="+", type=Path)
     parser.add_argument("--trace-processor", type=Path, default=None)
-    parser.add_argument("--budget-ms", type=float, default=21.66)
+    parser.add_argument("--budget-ms", type=float, default=10.83)
     parser.add_argument("--min-frames", type=int, default=30)
     parser.add_argument("--apk-label", choices=["baseline", "current"], default=None)
     parser.add_argument("--machine", type=str, default=None)
@@ -60,6 +61,11 @@ def main() -> int:
         for note in session.notes:
             print(f"  - {note}")
 
+    # 每局输出固定口径摘要 JSON（schema 固定、类型稳定），供将来 json2parquet.py 转 Parquet 喂 DuckDB。
+    summary_dir = ROOT / "outputs" / "session_summaries"
+    written = write_session_summaries(sessions, summary_dir)
+    print(f"session_summaries -> {summary_dir} ({len(written)} 文件)")
+
     runlog = RunLog(run_id=f"session_{args.output.stem}")
     runlog.event("ingest", sessions=[s.session_id for s in sessions])
     store = EvidenceStore(args.output.with_name("evidence.jsonl"))
@@ -74,12 +80,28 @@ def main() -> int:
             f"dc={agg.dc_avg:.0f} particles={agg.particles:.0f} setpass={agg.setpass:.0f} "
             f"gpu_busy={agg.gpu_busy_avg:.1f} gpu_freq_min={agg.gpu_freq_min:.0f}"
         )
-    kernel = None
-    target = shell.ranges[0] if shell.ranges else None
-    if target:
-        kernel = run_kernel(sessions, target, runlog=runlog, store=store)
-        runlog.conclusion(kernel.status, rounds=kernel.rounds, message=kernel.message)
-    report = render_report(shell, target, kernel)
+    for fn in shell.function_diffs:
+        print(
+            f"  [函数级 diff] {fn.scene_segment} {fn.key} "
+            f"{fn.baseline_share:.1%}→{fn.current_share:.1%} "
+            f"({'可用' if fn.reliable else '样本不足'})"
+        )
+
+    # B9 方向间编排：每个可疑区间独立跑内核，方向之间状态隔离（清空窗口再重组）。
+    directions = run_kernel_directions(
+        sessions,
+        shell.ranges,
+        runlog=runlog,
+        store=store,
+        checkpoint_root=args.output.parent / "checkpoints",
+    )
+    for rng, kernel in directions:
+        print(
+            f"  [内核] {rng.pair_id} ({rng.branch.value}) status={kernel.status} "
+            f"rounds={kernel.rounds} message={kernel.message}"
+        )
+
+    report = render_multi_report(shell, directions)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(report, encoding="utf-8")
     print(f"report={args.output}")

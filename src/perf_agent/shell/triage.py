@@ -364,6 +364,7 @@ def build_suspicious_ranges(
                 data_usable=cur.usable and base.usable,
                 triage_hint=hint,
                 branch=branch,
+                frame_budget_ms=cur.frame_budget_ms,
                 delta_summary={
                     "over_budget_ratio_base": flag.baseline,
                     "over_budget_ratio_cur": flag.current,

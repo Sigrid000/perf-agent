@@ -22,12 +22,18 @@ class ShellResult:
     function_diffs: list[FunctionDiff] = field(default_factory=list)
 
 
-def run_shell(sessions: list[SessionMetrics], *, frame_budget_ms: float = 21.66) -> ShellResult:
+def run_shell(sessions: list[SessionMetrics], *, frame_budget_ms: float = 10.83) -> ShellResult:
     """
     Deterministic shell (doc steps 1–5):
     receive → usability → (align/symbols skipped in MVP) → baseline compare → triage.
     """
     notes: list[str] = []
+    # 把项目帧预算回填到每局，保证 ingest 与 fixture 两条路径口径一致，
+    # 也让上下文静态区能正确展示「帧预算/超预算帧」定义。
+    for s in sessions:
+        if not s.frame_budget_ms:
+            s.frame_budget_ms = float(frame_budget_ms)
+
     for s in sessions:
         for note in s.notes:
             notes.append(f"{s.device}/{s.session_id}: {note}")

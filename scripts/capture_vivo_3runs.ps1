@@ -26,11 +26,27 @@ $projectRoot = 'D:\perf-agent-mvp'
 $pkg = 'com.Unity.com.unity.multiplayer.samples.coop'
 
 # Push the device-side 3-in-1 capture script and a perfetto cfg whose duration matches DurationSec.
-& $adb push (Join-Path $projectRoot 'scripts\device_capture_full.sh') /data/local/tmp/device_capture_full.sh 2>$null | Out-Null
-$cfg = (Get-Content (Join-Path $projectRoot 'configs\bossroom_capture.cfg') -Raw) -replace 'duration_ms:\s*\d+', "duration_ms: $($DurationSec * 1000)"
+# Push the device-side 3-in-1 capture script AND normalize to LF.
+# Windows CRLF breaks the Android shell: a trailing '\r' corrupts redirections/
+# sleep/wait (e.g. "2>&$'1\r'", "sleep: Unknown suffix", "wait: ... process id").
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$shSrc = [IO.File]::ReadAllText((Join-Path $projectRoot 'scripts\device_capture_full.sh'))
+$tmpSh = Join-Path $env:TEMP 'device_capture_full.lf.sh'
+[IO.File]::WriteAllText($tmpSh, ($shSrc -replace "`r`n", "`n"), $utf8NoBom)
+& $adb push $tmpSh /data/local/tmp/device_capture_full.sh 2>$null | Out-Null
+
+# Perfetto cfg whose duration matches DurationSec; also normalize to LF.
+$cfg = [IO.File]::ReadAllText((Join-Path $projectRoot 'configs\bossroom_capture.cfg')) -replace "`r`n", "`n"
+$cfg = $cfg -replace 'duration_ms:\s*\d+', "duration_ms: $($DurationSec * 1000)"
 $tmpCfg = Join-Path $env:TEMP "bossroom_capture_$($DurationSec)s.cfg"
-[IO.File]::WriteAllText($tmpCfg, $cfg)
+[IO.File]::WriteAllText($tmpCfg, $cfg, $utf8NoBom)
 & $adb push $tmpCfg /data/local/tmp/bossroom_capture.cfg 2>$null | Out-Null
+
+# Preflight: the device-side script assumes gatord + simpleperf already exist on device.
+# (!) 127 in a run usually means these binaries were never pushed.
+$have = ((& $adb shell "ls /system/bin/simpleperf /data/local/tmp/simpleperf /data/local/tmp/gatord 2>/dev/null") -join "`n")
+if ($have -notmatch 'gatord')     { Write-Warning "device missing /data/local/tmp/gatord — push it or gatord_rc will be 127" }
+if ($have -notmatch 'simpleperf') { Write-Warning "device missing simpleperf (/system/bin or /data/local/tmp) — simpleperf_rc will be 127" }
 
 $targetFps = [math]::Round(1000.0 / $BudgetMs, 1)
 Write-Host ("BudgetMs={0} (~{1} fps target). Stress scene='{2}', {3}s x {4} runs." -f $BudgetMs, $targetFps, $Scene, $DurationSec, $Runs)

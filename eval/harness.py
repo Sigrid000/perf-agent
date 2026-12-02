@@ -106,7 +106,7 @@ def run_case(case: dict[str, Any]) -> dict[str, Any]:
     if case.get("mutate"):
         raw = case["mutate"](copy.deepcopy(raw))
     sessions = [SessionMetrics(**row) for row in raw["sessions"]]
-    budget = float(raw.get("frame_budget_ms", 21.66))
+    budget = float(raw.get("frame_budget_ms", 10.83))
     shell = run_shell(sessions, frame_budget_ms=budget)
     ranges = [r for r in shell.ranges if case.get("device") is None or r.device == case["device"]]
 

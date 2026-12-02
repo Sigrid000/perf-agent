@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 
+# 两条「应用帧」来源才算真·应用帧口径；其余是显示侧降级来源。
+_APP_FRAME_SOURCES = frozenset({"unity_playerloop", "fs.frame"})
+
 
 def evaluate(
     *,
@@ -15,8 +18,17 @@ def evaluate(
     perf_symbol_coverage: float | None = None,
     symbol_coverage_min: float = 0.5,
     min_samples: int = 200,
+    frame_source: str = "",
+    device: str = "",
 ) -> dict[str, Any]:
+    """判定一局数据是否「够格」支撑掉帧根因结论。
+
+    reasons = 硬性拒绝（决定 usable=False，结论不可信）；
+    warnings = 软性提示（数据可用但口径降级，结论要写清边界）。
+    两条都进 notes，但只有 reasons 影响可用性判定。
+    """
     reasons: list[str] = []
+    warnings: list[str] = []
     if unity_threads <= 0:
         reasons.append("trace 中没有 UnityMain/UnityGfx（进程名未入库或环形缓冲把游戏冲掉了）")
     if frame_count <= 0:
@@ -44,10 +56,28 @@ def evaluate(
         )
     if snapdragon is not None and snapdragon.get("ok") and snapdragon.get("freq_only"):
         reasons.append("Snapdragon CSV 只有频率、没有 Busy/带宽，不够做 GPU 根因")
+
+    # ── 软告警：可用但口径降级，结论必须写清边界 ──
+    if perf_measured and clock_hit_rate is None:
+        warnings.append(
+            "simpleperf∩sched 命中率无法计算（trace 缺 UnityMain Running 区间）："
+            "样本能否落到正确帧无法自检，跨源对齐结论需谨慎"
+        )
+    if frame_source and frame_source not in _APP_FRAME_SOURCES:
+        warnings.append(
+            f"帧窗口来源={frame_source}（显示侧 FrameTimeline，非应用帧 PlayerLoop/fs.frame）："
+            "帧时长口径与采集无关但偏「显示呈现」，长帧归因需注明来源"
+        )
+    if not frame_source:
+        warnings.append("帧窗口来源未知（未标注 frame_source）：无法确认是应用帧还是显示帧")
+    if str(device).strip().lower() in ("", "unknown"):
+        warnings.append("device 未标注：无法确认 6 局同机、也无法按机型分档，跨局配对可能失真")
+
     usable = len(reasons) == 0
     return {
         "usable": usable,
         "reasons": reasons,
+        "warnings": warnings,
         "unity_threads": unity_threads,
         "frame_count": frame_count,
         "simpleperf_samples": samples,

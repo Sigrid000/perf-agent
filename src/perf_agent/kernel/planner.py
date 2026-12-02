@@ -19,7 +19,7 @@ TOOL_NAMES = (
     "compare_long_frame_wait, compare_runnable, compare_thermal, "
     "compare_cpu_subsystems, compare_hitch_sources, compare_memory_pressure, "
     "compare_gpu_stats, compare_gpu_fill, present_marker_status, "
-    "compare_perf_frames, compare_function_diff, frame_samples, compare_top_functions, "
+    "compare_perf_frames, compare_function_diff, frame_samples, frame_contrast, compare_top_functions, "
     "spot_check_other_sessions, list_signals, query"
 )
 

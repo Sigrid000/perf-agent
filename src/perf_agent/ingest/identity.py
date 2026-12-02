@@ -50,7 +50,12 @@ def function_key(symbol: str, module: str = "", method_map=None) -> str:
     if hit:
         csharp, assembly = hit[0], hit[1]
         return f"{assembly}::{_GSHARED_SUFFIX.sub('', csharp)}"
-    bare = _GSHARED_SUFFIX.sub("", _OFFSET_SUFFIX.sub("", sym))
+    # 引擎符号：先去掉 +0x.. 偏移，再剥掉符号里可能已带的 `模块!` 前缀（防止重复前缀），
+    # 去 _gshared 后缀并统一小写，最后只加一次模块前缀。
+    bare = _OFFSET_SUFFIX.sub("", sym)
+    if mod and bare.startswith(f"{mod}!"):
+        bare = bare[len(mod) + 1 :]
+    bare = _GSHARED_SUFFIX.sub("", bare).lower()
     return f"{mod}!{bare}" if mod else bare
 
 

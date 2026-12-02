@@ -87,7 +87,7 @@ _METRIC_FIELDS: dict[str, list[tuple[str, str, str]]] = {
         ("粒子", "base_particles", "particles"),
         ("Draw Calls", "base_dc", "dc"),
         ("Batches", "base_batches", "batches"),
-        ("三角面", "base_tris", "tris"),
+        ("三角面", "base_tris_avg", "tris"),
     ],
     "compare_gpu_fill": [
         ("着色核心工作量", "base_gpu_shader_active", "gpu_shader_active"),
@@ -150,12 +150,8 @@ def _render_evidence_numbers(evidence: list[Evidence]) -> list[str]:
     return lines
 
 
-
-def render_report(
-    shell: ShellResult,
-    suspicious: SuspiciousRange | None,
-    kernel: KernelResult | None,
-) -> str:
+def _render_header(shell: ShellResult) -> list[str]:
+    """Shell-level sections shared across all directions (rendered once)."""
     lines: list[str] = ["# 掉帧分析报告（MVP 演示）", ""]
     lines.append("## 外壳笔记")
     for n in shell.notes:
@@ -195,14 +191,21 @@ def render_report(
                 f"{diff.baseline_samples}/{diff.current_samples} | "
                 f"{'是' if diff.reliable else '样本不足'} |"
             )
+    return lines
 
-    if not suspicious or not kernel:
-        lines.append("")
-        lines.append("无可疑区间进入内核（或已被热门槛拦截）。")
-        return "\n".join(lines)
 
-    lines.append("")
-    lines.append(f"## 深挖配对：`{suspicious.pair_id}`")
+def _render_direction(
+    lines: list[str], suspicious: SuspiciousRange, kernel: KernelResult, *, index: int | None = None
+) -> list[str]:
+    """Render ONE direction (pair): pairing, internal result, board/evidence.
+
+    State is rebuilt from scratch per direction → this is the "清空窗口再重组" point:
+    no per-direction reasoning context leaks into another direction.
+    """
+    if index is None:
+        lines.append(f"## 深挖配对：`{suspicious.pair_id}`")
+    else:
+        lines.append(f"## 方向 {index}：`{suspicious.pair_id}`（{suspicious.branch.value}）")
     lines.append(f"- 设备: {suspicious.device}")
     lines.append(f"- 场景段: {suspicious.scene_segment}")
     lines.append(f"- 分支: {suspicious.branch.value}")
@@ -224,17 +227,31 @@ def render_report(
     lines.append("## 关键数字（由证据库填充）")
     lines.extend(_render_evidence_numbers(kernel.evidence))
 
+    # B6：把「3 长帧 + 1 干净帧」逐帧对照表注入报告（供方向间比对与终稿引用）。
+    contrast_tables = [
+        ev.numbers["frame_contrast_table"]
+        for ev in kernel.evidence
+        if isinstance(ev.numbers.get("frame_contrast_table"), str) and ev.numbers["frame_contrast_table"].strip()
+    ]
+    if contrast_tables:
+        lines.append("")
+        lines.append("## 逐帧对照（B6）")
+        lines.extend(contrast_tables)
+
     lines.append("")
-    lines.append("## 事实板")
+    lines.append("## 事实板（有证据的结论）")
     lines.append("### 已确认")
     for f in kernel.fact_board.confirmed:
         lines.append(f"- {f.text} `{f.evidence_ids}`")
     lines.append("### 已排除")
     for f in kernel.fact_board.excluded:
         lines.append(f"- {f.text} `{f.evidence_ids}`")
-    lines.append("### 待验证")
+
+    lines.append("")
+    lines.append("## 推测板（待验证，不能当事实引用）")
     for f in kernel.fact_board.pending:
-        lines.append(f"- {f.text}（若成立: {f.expected_if_true}）")
+        suffix = f"（若成立: {f.expected_if_true}）" if f.expected_if_true else ""
+        lines.append(f"- {f.text}{suffix}")
 
     lines.append("")
     lines.append("## 证据库")
@@ -248,4 +265,45 @@ def render_report(
         "> 每个数字均可回溯到证据 ID；重跑同一 query + trace hash 应得到相同结果。"
         "trace hash 取自 trace 文件内容哈希，改标签不会串证据。"
     )
+    return lines
+
+
+def render_report(
+    shell: ShellResult,
+    suspicious: SuspiciousRange | None,
+    kernel: KernelResult | None,
+) -> str:
+    """Render report for a single direction (backward-compatible with prior callers)."""
+    lines = _render_header(shell)
+    if not suspicious or not kernel:
+        lines.append("")
+        lines.append("无可疑区间进入内核（或已被热门槛拦截）。")
+        return "\n".join(lines)
+    _render_direction(lines, suspicious, kernel)
+    return "\n".join(lines)
+
+
+def render_multi_report(
+    shell: ShellResult,
+    directions: list[tuple[SuspiciousRange, KernelResult | None]],
+) -> str:
+    """Render report for multiple directions.
+
+    Shell header (notes/aggregates/diffs) is rendered once; each direction gets its
+    own internal-result section with isolated board/evidence.
+    """
+    lines = _render_header(shell)
+    if not directions:
+        lines.append("")
+        lines.append("无可疑区间进入内核（或已被热门槛拦截）。")
+        return "\n".join(lines)
+    for i, (suspicious, kernel) in enumerate(directions, start=1):
+        if kernel is not None:
+            _render_direction(lines, suspicious, kernel, index=i)
+        else:
+            lines.append("")
+            lines.append(
+                f"## 方向 {i}：`{suspicious.pair_id}`（{suspicious.branch.value}）"
+            )
+            lines.append("- 该方向未进入内核（跳过或被热门槛阻断）。")
     return "\n".join(lines)

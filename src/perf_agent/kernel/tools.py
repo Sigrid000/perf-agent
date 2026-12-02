@@ -7,10 +7,62 @@ from pathlib import Path
 from typing import Any
 
 from perf_agent.ingest.identity import capture_key, trace_content_hash
+from perf_agent.ingest.fs_tables import FS_TABLE_NAMES
+from perf_agent.ingest.fssession import FsSession
 from perf_agent.ingest.paths import TRACE_PROCESSOR
 from perf_agent.ingest.trace_processor import TraceProcessorError, query_csv
+from perf_agent.frame_contrast import build_frame_contrast
 from perf_agent.models import Evidence, SessionMetrics, SuspiciousRange
 from perf_agent.shell.compare import find_function_diff
+
+# Agent 只允许查询的固定口径表（A10：fs_* 表层）。
+# 以 fs_tables.py 的视图定义为唯一来源，避免两处口径漂移。
+FS_TABLES: frozenset[str] = FS_TABLE_NAMES
+
+# Perfetto 标准库中相对稳定、可被 Agent 查询的内建表。
+# 其余原始表（如 slice/thread/counter 等易漂移表）不允许直接 JOIN/查询。
+STANDARD_LIBRARY: frozenset[str] = frozenset({
+    "slice",
+    "thread",
+    "counter",
+    "gpu_counter",
+    "perf_sample",
+    "sched",
+    "chrome",
+    "android",
+    "metadata",
+    "package_list",
+    "process",
+    "gpu_frequency",
+    "cpu_frequency",
+    "thermal",
+    "power_rail",
+})
+
+_ALLOWED_TABLES = FS_TABLES | STANDARD_LIBRARY
+
+
+def _extract_table_names(sql: str) -> set[str]:
+    """从 SELECT 的 FROM/JOIN 子句里提取表名（不带 schema 前缀）。"""
+    # 去注释，避免注释里的关键字干扰
+    cleaned = re.sub(r"--[^\n]*", " ", sql)
+    cleaned = re.sub(r"/\*.*?\*/", " ", cleaned, flags=re.DOTALL)
+    tables: set[str] = set()
+    for m in re.finditer(
+        r"\b(?:FROM|INNER\s+JOIN|LEFT\s+JOIN|RIGHT\s+JOIN|CROSS\s+JOIN|NATURAL\s+JOIN|JOIN)\s+"
+        r"([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?)",
+        cleaned,
+        re.IGNORECASE,
+    ):
+        name = m.group(1).lower()
+        # 剥离可能的 schema 前缀：main.fs_frame_window -> fs_frame_window
+        if "." in name:
+            name = name.split(".")[-1]
+        # 跳过子查询/CTE 占位（"(" 已被正则排除，这里只挡字面量关键字）
+        if name in {"select", "dual"}:
+            continue
+        tables.add(name)
+    return tables
 
 
 class ReadOnlyToolkit:
@@ -346,31 +398,42 @@ class ReadOnlyToolkit:
         else:
             coverage = f"符号覆盖 {c.perf_symbol_coverage:.0%}（<50% 时 GC 不可判）"
             top = c.perf_top_diff[0]["name"] if c.perf_top_diff else "无"
+            # B6：正常/干净帧的帧内 Top，作为「超预算帧 vs 正常帧」的对照基线。
+            clean = (
+                "、".join(
+                    f"{x.get('name', '?')}({float(x.get('share', 0)):.0%})"
+                    for x in c.perf_top_normal[:3]
+                )
+                or "无"
+            )
             text = (
                 f"超预算帧样本 {c.perf_over_budget_samples} 个（共 {c.perf_frame_count} 帧有样本）；"
                 f"业务 C# 方法占比 {b.perf_script_share:.1%}→{c.perf_script_share:.1%}；"
                 f"GC 占比 {b.perf_gc_share:.1%}→{c.perf_gc_share:.1%}；"
-                f"超预算相对正常帧抬升最大的函数={top}；{coverage}"
+                f"超预算相对正常帧抬升最大的函数={top}；干净帧(正常)Top={clean}；{coverage}"
             )
-        return self._log(
-            "compare_perf_frames",
-            c.session_id,
-            text,
-            {
-                "base_perf_measured": 1.0 if b.perf_measured else 0.0,
-                "perf_measured": 1.0 if measured else 0.0,
-                "base_perf_over_budget_samples": float(b.perf_over_budget_samples),
-                "perf_over_budget_samples": float(c.perf_over_budget_samples),
-                "base_perf_script_share": b.perf_script_share,
-                "perf_script_share": c.perf_script_share,
-                "base_perf_script_ms": b.perf_script_ms,
-                "perf_script_ms": c.perf_script_ms,
-                "base_perf_gc_share": b.perf_gc_share,
-                "perf_gc_share": c.perf_gc_share,
-                "perf_symbol_coverage": c.perf_symbol_coverage,
-                "perf_top_diff": json.dumps(c.perf_top_diff, ensure_ascii=False),
-            },
-        )
+        numbers: dict[str, Any] = {
+            "base_perf_measured": 1.0 if b.perf_measured else 0.0,
+            "perf_measured": 1.0 if measured else 0.0,
+            "base_perf_over_budget_samples": float(b.perf_over_budget_samples),
+            "perf_over_budget_samples": float(c.perf_over_budget_samples),
+            "base_perf_script_share": b.perf_script_share,
+            "perf_script_share": c.perf_script_share,
+            "base_perf_script_ms": b.perf_script_ms,
+            "perf_script_ms": c.perf_script_ms,
+            "base_perf_gc_share": b.perf_gc_share,
+            "perf_gc_share": c.perf_gc_share,
+            "perf_symbol_coverage": c.perf_symbol_coverage,
+            "perf_top_normal": json.dumps(c.perf_top_normal[:8], ensure_ascii=False),
+            "perf_top_diff": json.dumps(c.perf_top_diff, ensure_ascii=False),
+        }
+        # B6：把「3 长帧 + 1 干净帧」逐帧对照表附在证据上，供上下文与报告注入。
+        contrast = build_frame_contrast(c.perf_frames)
+        if contrast is not None:
+            numbers["frame_contrast"] = json.dumps(contrast["frames"], ensure_ascii=False)
+            numbers["frame_contrast_table"] = contrast["table"]
+            numbers["frame_contrast_count"] = float(len(contrast["frames"]))
+        return self._log("compare_perf_frames", c.session_id, text, numbers)
 
     def compare_function_diff(self, limit: int = 5) -> Evidence:
         """跨采集函数级 diff（A8）：同一段内两版「超预算帧」的函数占比差。
@@ -461,6 +524,41 @@ class ReadOnlyToolkit:
             },
         )
 
+    def frame_contrast(self, long_n: int = 3) -> Evidence:
+        """参考文档 B6：3 个长帧 + 1 个干净帧的逐帧对照表（函数占比矩阵）。
+
+        表结构与 compare_perf_frames 附带的 frame_contrast_table 一致；
+        这里单独暴露成工具，供 LLM 规划器在需要时显式取用。
+        """
+        cur = self._by_id[self.suspicious.current_session]
+        contrast = build_frame_contrast(cur.perf_frames, long_n=long_n)
+        if contrast is None:
+            return self._log(
+                "frame_contrast",
+                cur.session_id,
+                "本批没有可用的逐帧 perf 归因，无法做 B6 逐帧对照",
+                {
+                    "frame_contrast_count": 0.0,
+                    "perf_measured": 1.0 if cur.perf_measured else 0.0,
+                },
+            )
+        seqs = ",".join(str(f.get("frame_seq")) for f in contrast["frames"])
+        n_clean = 1 if contrast["clean"] else 0
+        summary = (
+            f"B6 逐帧对照：{len(contrast['longs'])} 长帧 + {n_clean} 干净帧（帧 {seqs}）"
+        )
+        return self._log(
+            "frame_contrast",
+            cur.session_id,
+            summary,
+            {
+                "frame_contrast_count": float(len(contrast["frames"])),
+                "perf_measured": 1.0 if cur.perf_measured else 0.0,
+                "frame_contrast": json.dumps(contrast["frames"], ensure_ascii=False),
+                "frame_contrast_table": contrast["table"],
+            },
+        )
+
     def compare_top_functions(self, limit: int = 0) -> Evidence:
         b, c = self._pair()
         return self._log(
@@ -541,6 +639,7 @@ class ReadOnlyToolkit:
         """只读 SQL 直查 trace（P0 快捷通道）。
 
         约束：只允许单条 SELECT；禁止 DDL/DML/ATTACH/PRAGMA；无 LIMIT 时自动补 LIMIT 200。
+        只允许查询 fs_* 固定口径表 + 标准库表，禁止直接 JOIN Perfetto 原始表（A10）。
         只有 `traces` 里提供了当前局 trace 路径时才可用。
         """
         trace = self.traces.get(self.suspicious.current_session)
@@ -554,12 +653,30 @@ class ReadOnlyToolkit:
         banned = ("attach", "drop ", "delete", "update ", "insert ", "create ", "pragma")
         if any(tok in low for tok in banned):
             return self._log("query", sid, f"拒绝危险语句：{stripped[:80]}", {"query_ok": 0.0})
+        # A10：白名单校验——只允许 fs_* 表 + 标准库，禁止直接查原始 Perfetto 表。
+        referenced = _extract_table_names(stripped)
+        bad = referenced - _ALLOWED_TABLES
+        if bad:
+            return self._log(
+                "query",
+                sid,
+                f"拒绝非允许表：{sorted(bad)}（仅允许 fs_* 表 + 标准库）",
+                {"query_ok": 0.0, "rejected_tables": sorted(bad)},
+            )
         if " limit " not in low:
             stripped = f"{stripped} LIMIT 200"
+        # A10：每份归档加载一次 Trace Processor session（含 fs_* 视图），之后查询多次。
+        # warm session 不可用（缺 trace_processor 可执行文件等）时退化为一次性查询。
         try:
-            rows = query_csv(trace, stripped, tp=TRACE_PROCESSOR)
-        except TraceProcessorError as exc:
-            return self._log("query", sid, f"查询失败：{str(exc)[:200]}", {"query_ok": 0.0})
+            session = FsSession.get(TRACE_PROCESSOR, trace)
+            rows = session.query(stripped)
+        except TraceProcessorError:
+            try:
+                rows = query_csv(trace, stripped, tp=TRACE_PROCESSOR)
+            except TraceProcessorError as exc:
+                return self._log(
+                    "query", sid, f"查询失败：{str(exc)[:200]}", {"query_ok": 0.0}
+                )
         sample = rows[0] if rows else "空"
         return self._log(
             "query",
@@ -586,6 +703,7 @@ class ReadOnlyToolkit:
             "compare_perf_frames": self.compare_perf_frames,
             "compare_function_diff": self.compare_function_diff,
             "frame_samples": self.frame_samples,
+            "frame_contrast": self.frame_contrast,
             "compare_script_gc": self.compare_perf_frames,  # 兼容旧名，语义已改为逐帧归因
             "compare_top_functions": self.compare_top_functions,
             "spot_check_other_sessions": self.spot_check_other_sessions,
