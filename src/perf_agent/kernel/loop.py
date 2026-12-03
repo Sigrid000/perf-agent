@@ -109,6 +109,13 @@ def _evidence_supports_claim(ev) -> tuple[bool, str]:
         )
     if q == "compare_gpu_stats":
         return _gpu_stats_supported(ev)
+    if q == "compare_present_pipeline":
+        if _num(ev, "present_pipeline_measured") < 1.0:
+            return False, "Present 管线 counter 未测量"
+        cls = str(ev.numbers.get("present_pipeline_class") or "").strip()
+        if cls in ("pacing", "gpu_bound", "queue_backpressure", "mixed"):
+            return True, "ok"
+        return False, f"Present 管线 class={cls or 'empty'}"
     if q == "spot_check_other_sessions":
         r = _num(ev, "spot_consistent")
         return (True, "ok") if r >= 1.0 else (False, "其他局定点验证不一致")
@@ -687,6 +694,55 @@ def _update_board_from_evidence(board: FactBoard, step: PlanStep, ev) -> None:
             board.excluded.append(
                 FactItem(
                     text=f"长帧主线程等待占比仅 {ratio:.0%}，长帧不是被主线程等待撑长的",
+                    evidence_ids=[ev.evidence_id],
+                )
+            )
+    elif q == "compare_present_pipeline":
+        measured = float(nums.get("present_pipeline_measured", 0)) >= 1.0
+        cls = str(nums.get("present_pipeline_class") or "").strip()
+        if not measured or cls in ("", "unavailable"):
+            board.pending.append(
+                FactItem(
+                    text="Present 管线延迟未测量（缺 GPU completion/PendingRelease/QueuedBuffer）",
+                    evidence_ids=[ev.evidence_id],
+                    expected_if_true="counter_track 出现三类 [F] 阶段样本",
+                )
+            )
+        elif cls == "pacing":
+            board.confirmed.append(
+                FactItem(
+                    text=(
+                        "Present 管线偏 pacing：GPU 较早完成，后段在等 VSync/Frame Pacing"
+                        f"（GPU {float(nums.get('present_gpu_completion_ms', 0)):.1f}ms / "
+                        f"Queue {float(nums.get('present_queued_buffer_ms', 0)):.1f}ms）"
+                    ),
+                    evidence_ids=[ev.evidence_id],
+                )
+            )
+        elif cls == "gpu_bound":
+            board.confirmed.append(
+                FactItem(
+                    text=(
+                        "Present 管线偏 gpu_bound：GPU completion 偏晚"
+                        f"（{float(nums.get('present_gpu_completion_ms', 0)):.1f}ms）"
+                    ),
+                    evidence_ids=[ev.evidence_id],
+                )
+            )
+        elif cls == "queue_backpressure":
+            board.confirmed.append(
+                FactItem(
+                    text=(
+                        "Present 管线偏 queue_backpressure：QueuedBuffer 段偏长"
+                        f"（{float(nums.get('present_queued_buffer_ms', 0)):.1f}ms）"
+                    ),
+                    evidence_ids=[ev.evidence_id],
+                )
+            )
+        else:
+            board.confirmed.append(
+                FactItem(
+                    text=f"Present 管线已测量，class={cls}",
                     evidence_ids=[ev.evidence_id],
                 )
             )

@@ -48,16 +48,18 @@ def evaluate(
     if clock_stats_blocking:
         names = ", ".join(str(i.get("name")) for i in clock_stats_blocking[:3])
         reasons.append(f"stats 时钟对齐错误: {names}（clock_sync/负时间戳丢弃）")
-    if perf_measured and (perf_symbol_coverage is None or perf_symbol_coverage < symbol_coverage_min):
-        cov = 0.0 if perf_symbol_coverage is None else perf_symbol_coverage
-        reasons.append(
-            f"正式包未配符号：perf 符号覆盖仅 {cov:.0%}（<{symbol_coverage_min:.0%}），"
-            "函数退化成地址无法归因到 C# 方法；请补 symbols.zip / lib*.sym.so 后重新符号化或重采"
-        )
     if snapdragon is not None and snapdragon.get("ok") and snapdragon.get("freq_only"):
         reasons.append("Snapdragon CSV 只有频率、没有 Busy/带宽，不够做 GPU 根因")
 
     # ── 软告警：可用但口径降级，结论必须写清边界 ──
+    # 符号覆盖不足：仍可做 Present/GPU/DC/等待态对比；函数级 / GC 归因由内核软降级。
+    if perf_measured and (perf_symbol_coverage is None or perf_symbol_coverage < symbol_coverage_min):
+        cov = 0.0 if perf_symbol_coverage is None else perf_symbol_coverage
+        warnings.append(
+            f"正式包未配符号：perf 符号覆盖仅 {cov:.0%}（<{symbol_coverage_min:.0%}），"
+            "函数退化成地址 → 函数级/GC 不可判；Present/GPU/渲染计数仍可用。"
+            "请补与 Build ID 匹配的 symbols.zip / lib*.sym.so 后重新符号化"
+        )
     if perf_measured and clock_hit_rate is None:
         warnings.append(
             "simpleperf∩sched 命中率无法计算（trace 缺 UnityMain Running 区间）："

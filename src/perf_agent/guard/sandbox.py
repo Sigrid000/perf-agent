@@ -19,6 +19,7 @@ READ_ONLY_TOOL_ALLOWLIST: frozenset[str] = frozenset(
         "compare_gpu_stats",
         "compare_gpu_fill",
         "present_marker_status",
+        "compare_present_pipeline",
         "compare_perf_frames",
         "compare_function_diff",
         "frame_samples",

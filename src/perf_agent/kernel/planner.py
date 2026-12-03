@@ -18,7 +18,7 @@ TOOL_NAMES = (
     "compare_wait_present, compare_wait_commands, compare_loading_overlap, "
     "compare_long_frame_wait, compare_runnable, compare_thermal, "
     "compare_cpu_subsystems, compare_hitch_sources, compare_memory_pressure, "
-    "compare_gpu_stats, compare_gpu_fill, present_marker_status, "
+    "compare_gpu_stats, compare_gpu_fill, present_marker_status, compare_present_pipeline, "
     "compare_perf_frames, compare_function_diff, frame_samples, frame_contrast, compare_top_functions, "
     "spot_check_other_sessions, list_signals, query"
 )
@@ -188,6 +188,17 @@ class RulePlanner:
                     "（WaitForPresent marker 缺失时看唤醒源/阻塞函数）"
                 ),
             )
+        if self._phase == 5:
+            self._phase = 6
+            return PlanStep(
+                kind="tool",
+                tool="compare_present_pipeline",
+                hypothesis="区分 pacing / GPU 晚完成 / 队列背压",
+                expected_evidence=(
+                    "Present 管线三阶段延迟："
+                    "GPU completion / PendingRelease / QueuedBuffer"
+                ),
+            )
         need = ["ev_1", "ev_2", "ev_3", "ev_4"]
         if not all(e in evidence_ids for e in need):
             return PlanStep(kind="ask_human", conclusion_text="证据不齐")
@@ -229,13 +240,53 @@ class RulePlanner:
             script_hop = f"符号化：GC {gc_share:.1%} / 脚本 {script_share:.0%}"
         present_ratio = _evidence_number(evidence, "long_frame_wait_present_ratio")
         gpu_wait_ratio = _evidence_number(evidence, "long_frame_wait_gpu_ratio")
+        pipe_measured = _numbers_seen(evidence, ("present_pipeline_measured",))
+        pipe_class = ""
+        for ev in reversed(evidence):
+            if ev.query == "compare_present_pipeline":
+                raw = ev.numbers.get("present_pipeline_class")
+                pipe_class = str(raw or "").strip()
+                break
+        pipe_tail = ""
+        pipe_hop = ""
+        if pipe_measured and pipe_class and pipe_class not in ("unavailable", "0", "0.0"):
+            gpu_c = _evidence_number(evidence, "present_gpu_completion_ms")
+            pend = _evidence_number(evidence, "present_pending_release_ms")
+            queued = _evidence_number(evidence, "present_queued_buffer_ms")
+            if pipe_class == "pacing":
+                pipe_tail = (
+                    f"Present 管线判为 pacing（GPU completion {gpu_c:.1f}ms / "
+                    f"PendingRelease {pend:.1f}ms / QueuedBuffer {queued:.1f}ms），"
+                    "偏 Swappy/VSync 主动等待而非 GPU 算不动。"
+                )
+            elif pipe_class == "gpu_bound":
+                pipe_tail = (
+                    f"Present 管线判为 gpu_bound（GPU completion {gpu_c:.1f}ms），"
+                    "GPU 完成偏晚。"
+                )
+            elif pipe_class == "queue_backpressure":
+                pipe_tail = (
+                    f"Present 管线判为 queue_backpressure（QueuedBuffer {queued:.1f}ms），"
+                    "偏 swapchain/显示队列背压。"
+                )
+            else:
+                pipe_tail = (
+                    f"Present 管线 class={pipe_class}"
+                    f"（GPU {gpu_c:.1f}ms / Pending {pend:.1f}ms / Queue {queued:.1f}ms）。"
+                )
+            pipe_hop = f"Present 管线 {pipe_class}"
+        gpu_wait_known = _evidence_number(evidence, "long_frame_wait_gpu_known") >= 1.0
+        # present_ratio = present/swappy slice 与长帧窗口的重叠率（覆盖），不是等待时间占比。
         if long_wait_seen and present_ratio >= 0.35:
             wait_what = (
-                f"长帧里 {present_ratio:.0%} 的时间落在呈现链路"
-                "（swappy queuePresent / waitUntil），属呈现/帧节奏受限"
+                f"长帧内呈现链路（swappy queuePresent / waitUntil）slice 覆盖 "
+                f"{present_ratio:.0%}（与长帧窗口重叠率，≠ 主线程等待时间占比），"
+                "倾向呈现/帧节奏受限"
             )
-            wait_hop = f"呈现链路占长帧 {present_ratio:.0%}"
-        elif long_wait_seen and gpu_wait_ratio >= 0.35:
+            wait_hop = f"呈现链路覆盖长帧 {present_ratio:.0%}"
+            if not gpu_wait_known:
+                wait_what += "；阻塞函数/唤醒源缺失，等 GPU 唤醒不可判（非排除）"
+        elif long_wait_seen and gpu_wait_known and gpu_wait_ratio >= 0.35:
             wait_what = f"长帧里 {gpu_wait_ratio:.0%} 的阻塞指向 GPU/呈现唤醒源"
             wait_hop = "长帧内主线程等待 GPU"
         elif long_wait_seen:
@@ -243,6 +294,11 @@ class RulePlanner:
                 "长帧内主线程大量阻塞，但唤醒源与呈现 marker 均不可用，"
                 "暂不能把阻塞归因到 GPU 或锁"
             )
+            if not gpu_wait_known:
+                wait_what = (
+                    "长帧内主线程大量阻塞，但阻塞函数/唤醒源缺失，"
+                    "等 GPU/呈现唤醒不可判（不能把 0% 当排除）"
+                )
             wait_hop = "长帧内主线程等待占比"
         else:
             wait_what = ""
@@ -261,6 +317,7 @@ class RulePlanner:
             conclusion = (
                 f"该段掉帧：{wait_what}；{gpu_what}，"
                 + script_tail
+                + (pipe_tail + " " if pipe_tail else "")
                 + f"超预算帧相对正常帧热点差分最大的函数={top}。"
                 + "其他局定点验证一致。"
             )
@@ -271,10 +328,13 @@ class RulePlanner:
                 (script_hop, "ev_2"),
                 ("跨局定点验证", "ev_4"),
             ]
+            if pipe_hop:
+                hops.append((pipe_hop, "ev_6"))
         else:
             conclusion = (
                 f"该段掉帧：{gpu_what}；"
                 + ("脚本/GC 本批未测量（无逐帧 perf 归因）。" if not perf_measured else "已排除脚本与 GC。")
+                + (" " + pipe_tail if pipe_tail else "")
                 + f"（没有可用的长帧等待数据，未就主线程等待占比下断言；热点差分最大的函数={top}）"
             )
             hops = [
@@ -283,6 +343,8 @@ class RulePlanner:
                 ("脚本/GC 证据（本批未测量）" if not perf_measured else "排除脚本/GC", "ev_2"),
                 ("跨局定点验证", "ev_4"),
             ]
+            if pipe_hop:
+                hops.append((pipe_hop, "ev_6"))
         return PlanStep(
             kind="draw_conclusion",
             conclusion_text=conclusion,
@@ -541,6 +603,15 @@ class LlmPlanner:
         self.manual = manual_for(suspicious.branch)
         self.provider = os.environ.get("PERF_AGENT_LLM", "").lower()
         self.runlog = runlog
+
+    # checkpoint 续跑读写 planner._phase；代理到 RulePlanner，避免外层永远是 0。
+    @property
+    def _phase(self) -> int:
+        return int(getattr(self.fallback, "_phase", 0))
+
+    @_phase.setter
+    def _phase(self, value: int) -> None:
+        self.fallback._phase = int(value)
 
     def plan(self, board: FactBoard, evidence: list[Evidence]) -> PlanStep:
         evidence_ids = [e.evidence_id for e in evidence]

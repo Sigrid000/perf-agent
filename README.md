@@ -1,28 +1,48 @@
 # perf-agent-mvp
 
-**Deterministic shell + single-agent drill-down for Android game frame drops.**
+查游戏掉帧，能不能交给 AI 来做——本仓库是围绕这个想法落地的 Agent。
 
-用规则外壳先把多局采集压成可比指标、分诊瓶颈；再用受证据门控的 Agent 内核下钻根因；报告里的数字一律从证据库取值，模型不得自编。
+**不能**把采集好的性能数据直接丢给模型：原始 Perfetto / simpleperf 上下文会爆。  
+**原则：程序能担保、能存的，不要交给模型去记。** 给 AI 查询工具即可——Perfetto Trace Processor 把 trace 变成可 SQL 的表；封装明确工具与语句后，模型只吃结构化结果，从不碰原始 trace。
 
-演示场景：Unity 开源样例 **Boss Room**（IL2CPP Android），对比 baseline / current 各多局 Boss 战采集。
+外壳用固定规则完成多局对比与分诊；内核用受证据门控的 ReAct 循环下钻根因；报告结构固定，数字一律从证据库取值，模型不得自编。
+
+- **baseline**：改动前性能正常的版本  
+- **current**：当前性能有问题的版本  
+
+演示场景：Unity 开源样例 **Boss Room**（IL2CPP Android）。真机验证主要在 vivo X300 Pro；其他机型可能有未覆盖的兼容问题。
 
 ---
 
-## 30 秒跑通（合成数据，无需真机）
+## 主流程
 
-```powershell
-cd <repo>
-python -m pip install -r requirements.txt
-python scripts/run_demo.py
-```
+| 步骤 | 做什么 | 谁做 |
+|------|--------|------|
+| 1 | 接收采集集 | **固定规则** |
+| 2 | 判断数据能不能用 | **固定规则** |
+| 3 | 时间对齐、符号还原、整理成可查询指标表 | **固定规则** |
+| 4 | current vs baseline：回退在哪、几局偏离 | **固定规则** |
+| 5 | 初步分诊：GPU / CPU / Loading / Scheduler | **固定规则** |
+| 6 | 下钻找根因 | **要模型**（ReAct） |
+| 7 | 写报告 | 结构固定，措辞生成；数字由代码填 |
 
-控制台会打印外壳结论与每个下钻方向的状态；Markdown 报告写到：
+### 多局策略
+
+一局录制随机性大，所以 **3× baseline + 3× current**。用均值 / P95 / 超预算帧占比看每局回退：
+
+- **仅一局偏离**：先当环境噪声；能查清外部原因则结束，查不清则加测  
+- **三局都偏离**：挑一局深挖 → 另两局定点验证 → 一致则结束，否则继续分析  
+
+### 报告形态（示例）
 
 ```text
-outputs/report.md
+三局高端机都超 60fps 预算
+- 深挖「current1 vs baseline1」：主线程在等 GPU（证据_1）；
+  GPU 带宽 / texture stall 高于基线
+- 对应新增大量半透明粒子效果相关行（证据_2）
+- 已排除：脚本耗时（证据_3）、GC（证据_4）
+- 对局1、对局3 定点验证一致（证据_5, 证据_6）
 ```
-
-默认走内置 **RulePlanner**（离线可复现，不消耗 API）。fixture 在 [`data/fixtures/boss_room_mid.json`](data/fixtures/boss_room_mid.json)：中端机粒子回归 + 一局降频不可用。
 
 ---
 
@@ -62,8 +82,6 @@ python scripts/run_demo.py
 ```
 
 模型只负责在手册与事实板上选下一步工具；schema 校验、证据门控、退出条件仍由代码决定。失败自动回退 `RulePlanner`。详见 [`docs/接入DeepSeek.md`](docs/接入DeepSeek.md)、[`.env.example`](.env.example)。
-
-冒烟：
 
 ```powershell
 python scripts/llm_ollama_smoke.py
@@ -157,21 +175,19 @@ Boss Room 建议开启 `FS_PROBE` 构建：`fs.frame` 作帧窗口，`fs.dc` / `
 
 ## 诚实边界
 
-**本仓库已落地**
+**已落地**
 
 - 多局批量对比 → 噪声过滤 → 分诊 → 单 Agent 下钻
 - 证据 ID / 事实板 / 因果链校验；报告占位符由代码填数
 - Perfetto + simpleperf + Snapdragon CSV / ARM Streamline（Mali）
 - 可选 LLM 规划器（OpenAI / Anthropic / DeepSeek 兼容接口）
 
-**架构讨论里有、MVP 未做（勿写成已交付）**
+**Todo**
 
-- IM / Web / CI 交互层
-- MCP 工具层、DuckDB 跨机仓、经验卡知识库
-- LangGraph 等第三方 Agent 框架（本项目是自研循环）
+- 根据关联代码、资产、提交进一步定位问题点（git / svn）
+- 多 Agent 提升效率
+- LangGraph 等第三方框架（当前为自研循环）
 - PerfDog（收费，不接入；热信号用本机 freq 等替代）
-
-面试向细拆见 [`docs/项目结构与面试要点.md`](docs/项目结构与面试要点.md)。
 
 ---
 

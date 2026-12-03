@@ -90,6 +90,27 @@ def _lift(cur: float, base: float, *, min_base: float = 0.05) -> bool:
     return cur > base * SUBSYSTEM_LIFT
 
 
+def _present_pipeline_hint(current: SessionMetrics) -> str:
+    """若 Present 管线延迟已测量，附加 pacing / GPU / 背压细分。"""
+    if not current.present_pipeline_measured:
+        return ""
+    cls = (current.present_pipeline_class or "").strip()
+    detail = (
+        f"GPU completion={current.present_gpu_completion_ms:.1f}ms，"
+        f"PendingRelease={current.present_pending_release_ms:.1f}ms，"
+        f"QueuedBuffer={current.present_queued_buffer_ms:.1f}ms"
+    )
+    if cls == "pacing":
+        return f"；Present 管线={cls}（{detail}，偏 Swappy/VSync pacing）"
+    if cls == "gpu_bound":
+        return f"；Present 管线={cls}（{detail}，GPU 完成偏晚）"
+    if cls == "queue_backpressure":
+        return f"；Present 管线={cls}（{detail}，swapchain/队列背压）"
+    if cls and cls != "unavailable":
+        return f"；Present 管线={cls}（{detail}）"
+    return ""
+
+
 def route_branch(current: SessionMetrics, baseline: SessionMetrics) -> tuple[Branch, str]:
     """
     Broad production router → one manual.
@@ -226,6 +247,7 @@ def route_branch(current: SessionMetrics, baseline: SessionMetrics) -> tuple[Bra
             f"其中呈现链路（swappy queuePresent/waitUntil）覆盖 "
             f"{current.long_frame_wait_present_ratio:.0%}"
             f"（正常帧 {current.long_frame_present_normal_ratio:.0%}）"
+            f"{_present_pipeline_hint(current)}"
             "→ 帧节奏/呈现受限 → GPU 分支",
         )
 
@@ -235,11 +257,15 @@ def route_branch(current: SessionMetrics, baseline: SessionMetrics) -> tuple[Bra
         current.wait_present_ratio >= WAIT_PRESENT_MIN
         and current.wait_present_ratio >= baseline.wait_present_ratio
     ):
-        pace = (
-            "；且 present_idle 高，需区分 VSync/pacing vs 真 GPU bound"
-            if current.present_idle_ratio >= PRESENT_IDLE_MIN
-            else ""
-        )
+        pipe = _present_pipeline_hint(current)
+        if pipe:
+            pace = pipe
+        else:
+            pace = (
+                "；且 present_idle 高，需区分 VSync/pacing vs 真 GPU bound"
+                if current.present_idle_ratio >= PRESENT_IDLE_MIN
+                else ""
+            )
         return (
             Branch.GPU,
             f"主线程 WaitForPresent 占帧比 {current.wait_present_ratio:.0%}"

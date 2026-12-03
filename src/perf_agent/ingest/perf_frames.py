@@ -306,12 +306,18 @@ _SAMPLE_SQLS: tuple[tuple[str, str], ...] = (
 def _callsite_stacks(trace: Path, tp: Path) -> dict[int, list[tuple[str, str]]]:
     """调用栈链：`stack_profile_callsite` 逐级 parent，合成栈顶→栈底。"""
     for parent_col in ("parent_id", "parent_frame_id"):
+        # Prefer stack_profile_symbol.name: TraceProcessor's llvm-symbolizer path
+        # often fills symbol rows while leaving frame.name empty. Using only
+        # f.name under-reports coverage (~17% vs ~90%+ on a matched IL2CPP pack).
         sql = f"""
         SELECT c.id AS id, c.{parent_col} AS parent_id,
-               IFNULL(f.name,'') AS fn, IFNULL(m.name,'') AS map
+               IFNULL(COALESCE(s.name, f.name),'') AS fn, IFNULL(m.name,'') AS map
         FROM stack_profile_callsite c
         LEFT JOIN stack_profile_frame f ON c.frame_id = f.id
         LEFT JOIN stack_profile_mapping m ON f.mapping = m.id
+        LEFT JOIN stack_profile_symbol s ON f.symbol_set_id = s.symbol_set_id
+             AND s.id = (SELECT MIN(s2.id) FROM stack_profile_symbol s2
+                         WHERE s2.symbol_set_id = f.symbol_set_id)
         """
         try:
             rows = query_csv(trace, sql, tp=tp)

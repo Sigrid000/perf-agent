@@ -102,6 +102,13 @@ _METRIC_FIELDS: dict[str, list[tuple[str, str, str]]] = {
         ("长帧内呈现链路", "base_long_frame_wait_present", "long_frame_wait_present"),
         ("呈现覆盖(正常帧)", "base_present_normal", "present_normal"),
     ],
+    "compare_present_pipeline": [
+        ("GPU completion ms", "base_present_gpu_completion_ms", "present_gpu_completion_ms"),
+        ("PendingRelease ms", "base_present_pending_release_ms", "present_pending_release_ms"),
+        ("QueuedBuffer ms", "base_present_queued_buffer_ms", "present_queued_buffer_ms"),
+        ("匹配帧数", "base_present_pipeline_frames", "present_pipeline_frames"),
+        ("管线分类", "", "present_pipeline_class"),
+    ],
     "compare_script_gc": [
         ("脚本耗时 ms（超预算帧占比）", "base_perf_script_ms", "perf_script_ms"),
         ("业务 C# 方法占比", "base_perf_script_share", "perf_script_share"),

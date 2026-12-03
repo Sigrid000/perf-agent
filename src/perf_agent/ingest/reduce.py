@@ -6,7 +6,6 @@ import os
 import re
 import statistics
 import subprocess
-import zipfile
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,6 +22,8 @@ from perf_agent.ingest.paths import (
     TRACE_PROCESSOR,
     UNITY_BUILD_CACHE,
 )
+from perf_agent.ingest.present_pipeline import FrameSpan, compute_present_pipeline
+from perf_agent.ingest.symbols import ensure_session_symbols
 
 DEFAULT_SYMBOLS_ZIP = SYMBOLS_ZIP
 FS_SEGMENT_NAMES = {0: "menu", 1: "explore", 2: "boss_phase2", 3: "boss_ult"}
@@ -379,31 +380,84 @@ def _windows(rows: list[dict[str, str]]) -> list[FrameWindow]:
     return out
 
 
-def _build_sym_dirs() -> list[str]:
-    """构建缓存里 build-id 与 APK 一致的带符号库目录（libil2cpp + libunity）。
+def _build_sym_dirs(extra: Path | None = None) -> list[str]:
+    """收集可供 Trace Processor bundle / 符号化的 so 目录。
 
-    需设置 PERF_AGENT_UNITY_BUILD_CACHE 指向 Unity Bee Android artifacts 根目录。
+    - PERF_AGENT_UNITY_BUILD_CACHE（Bee Android artifacts）
+    - 会话 symbols/ 或 PERF_AGENT_SYMBOLS_ZIP 解压后的 .symbols_cache（含 arm64-v8a/*.sym.so）
     """
     dirs: list[str] = []
-    if UNITY_BUILD_CACHE is None:
-        return dirs
-    for rel in ("il2cppOutput/build/arm64-v8a", "libunity/arm64-v8a"):
-        d = UNITY_BUILD_CACHE / rel
-        if d.exists():
-            dirs.append(str(d))
+    seen: set[str] = set()
+
+    def _add(path: Path) -> None:
+        if not path.is_dir():
+            return
+        key = str(path.resolve())
+        if key in seen:
+            return
+        seen.add(key)
+        dirs.append(key)
+
+    if UNITY_BUILD_CACHE is not None:
+        for rel in ("il2cppOutput/build/arm64-v8a", "libunity/arm64-v8a"):
+            _add(UNITY_BUILD_CACHE / rel)
+    if extra is not None and extra.exists():
+        _add(extra)
+        arm = extra / "arm64-v8a"
+        _add(arm)
+        try:
+            for child in extra.iterdir():
+                if child.is_dir() and (
+                    (child / "libil2cpp.sym.so").exists()
+                    or any(child.glob("*.sym.so"))
+                    or any(child.glob("libil2cpp*.so"))
+                ):
+                    _add(child)
+        except OSError:
+            pass
     return dirs
 
 
-def _ensure_symbolized(trace: Path, tp: Path) -> Path:
-    """把 perf.data 符号化成 perf.bundle.tar（构建缓存有匹配符号时）；失败退回原 trace。"""
+def _bundle_inputs_mtime(trace: Path, symbol_dir: Path | None) -> float:
+    """Latest mtime among perf.data + symbol tree (so Build ID swaps rebuild bundle)."""
+    latest = trace.stat().st_mtime if trace.is_file() else 0.0
+    if symbol_dir is None or not Path(symbol_dir).exists():
+        return latest
+    root = Path(symbol_dir)
+    marker = root / ".build_id"
+    for path in (root, marker):
+        try:
+            if path.exists():
+                latest = max(latest, path.stat().st_mtime)
+        except OSError:
+            pass
+    try:
+        for path in root.rglob("libil2cpp*"):
+            try:
+                latest = max(latest, path.stat().st_mtime)
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return latest
+
+
+def _ensure_symbolized(trace: Path, tp: Path, *, symbol_dir: Path | None = None) -> Path:
+    """把 perf.data 符号化成 perf.bundle.tar；失败退回原 trace。"""
     if trace.name != "perf.data":
         return trace
     bundle = trace.with_name("perf.bundle.tar")
-    if bundle.exists() and bundle.stat().st_mtime >= trace.stat().st_mtime:
+    inputs_mtime = _bundle_inputs_mtime(trace, symbol_dir)
+    if bundle.exists() and bundle.stat().st_mtime >= inputs_mtime:
         return bundle
-    dirs = _build_sym_dirs()
+    dirs = _build_sym_dirs(symbol_dir)
     if not dirs:
         return trace
+    if bundle.exists():
+        try:
+            bundle.unlink()
+        except OSError:
+            pass
     env = os.environ.copy()
     if LLVM_BIN is not None and LLVM_BIN.exists():
         env["PATH"] = str(LLVM_BIN) + os.pathsep + env.get("PATH", "")
@@ -1269,6 +1323,7 @@ def _long_frame_main_thread_wait(
         "wait_ratio": 0.0,
         "wait_present_ratio": 0.0,
         "wait_gpu_ratio": 0.0,
+        "wait_gpu_known": True,
         "runnable_ratio": 0.0,
         "present_ratio_normal": 0.0,
         "unity_main_utid": 0,
@@ -1350,6 +1405,13 @@ def _long_frame_main_thread_wait(
     blocked: dict[str, int] = {}
     wakers: dict[str, int] = {}
     waker_roles: dict[str, int] = {}
+    blocked_wait_ns = 0
+    attributed_wait_ns = 0  # 有非空 blocked_function 或 waker 的等待纳秒
+
+    def _nullish(raw: str) -> bool:
+        u = raw.strip().upper()
+        return (not u) or u in {"NULL", "[NULL]", "NONE", "N/A", "(NULL)"}
+
     for row in state_rows:
         try:
             ts = int(float(row["ts"]))
@@ -1368,12 +1430,17 @@ def _long_frame_main_thread_wait(
         if state not in _BLOCKED_STATES:
             continue
         wait_intervals.append((ts, ts + dur))
-        fn = str(row.get("blocked_function") or "").strip()
-        if fn and fn.upper() != "NULL":
-            blocked[fn] = blocked.get(fn, 0) + dur
-        waker = str(row.get("waker") or "").strip()
+        blocked_wait_ns += dur
+        fn_raw = str(row.get("blocked_function") or "").strip()
+        waker_raw = str(row.get("waker") or "").strip()
+        fn = "" if _nullish(fn_raw) else fn_raw
+        waker = "" if _nullish(waker_raw) else waker_raw
         role = ""
-        if waker and waker.upper() != "NULL":
+        if fn or waker:
+            attributed_wait_ns += dur
+        if fn:
+            blocked[fn] = blocked.get(fn, 0) + dur
+        if waker:
             wakers[waker] = wakers.get(waker, 0) + dur
             role = thread_role(waker)
             waker_roles[role] = waker_roles.get(role, 0) + dur
@@ -1411,6 +1478,10 @@ def _long_frame_main_thread_wait(
     result["runnable_ratio"] = min(1.0, runnable_ns / total_ns)
     result["wait_present_ratio"] = min(1.0, present_ns / total_ns)
     result["wait_gpu_ratio"] = min(1.0, gpu_ns / total_ns)
+    # 阻塞等待里几乎都没有 blocked_function/waker → wait_gpu=0 只表示不可判。
+    result["wait_gpu_known"] = bool(
+        blocked_wait_ns <= 0 or attributed_wait_ns >= max(1, int(blocked_wait_ns * 0.05))
+    )
     normal_ns = sum(f.dur_ns for f in normal_frames)
     if normal_ns > 0:
         present_normal_ns = sum(
@@ -1424,27 +1495,79 @@ def _long_frame_main_thread_wait(
     return result
 
 
+def _hit_rate_against_intervals(
+    sample_ts: list[int],
+    intervals: list[tuple[int, int]],
+    *,
+    coverage_start: int | None = None,
+    coverage_end: int | None = None,
+) -> float | None:
+    """样本落在 intervals 内的命中率；可先裁到 sched 覆盖窗再计分。
+
+    simpleperf 常比 UnityMain ``thread_state`` 早开几百 ms～1s。窗口外样本没有
+    sched 对照，计入分母会把本来 ≥0.99 的对齐误打成 0.97。A5 只评估「有
+    UnityMain sched 覆盖」的时间窗。
+    """
+    if not sample_ts or not intervals:
+        return None
+    ordered = sorted(intervals)
+    starts = [a for a, _ in ordered]
+    if coverage_start is None:
+        coverage_start = ordered[0][0]
+    if coverage_end is None:
+        coverage_end = max(b for _, b in ordered)
+    scored = 0
+    hit = 0
+    for ts in sample_ts:
+        if ts < coverage_start or ts >= coverage_end:
+            continue
+        scored += 1
+        idx = bisect_left(starts, ts)
+        if any(
+            ordered[j][0] <= ts < ordered[j][1]
+            for j in (idx - 1, idx)
+            if 0 <= j < len(ordered)
+        ):
+            hit += 1
+    if scored <= 0:
+        return None
+    return hit / scored
+
+
 def _clock_hit_rate(trace: Path, sample_ts: list[int], tp: Path) -> float | None:
-    """参考文档 A5：simpleperf 样本落在 UnityMain `Running` 区间的命中率，应 ≥ 0.99。"""
+    """参考文档 A5：simpleperf 样本落在 UnityMain `Running` 区间的命中率，应 ≥ 0.99。
+
+    只统计落在 UnityMain ``thread_state`` 覆盖窗内的样本（simpleperf 早到的
+    预热样本不进分母）。命中对照用 on-CPU 的 ``Running`` 区间。
+    """
     if not sample_ts:
         return None
     try:
-        rows = query_csv(
+        cov_rows = query_csv(
+            trace,
+            """
+            SELECT MIN(ts.ts) AS start_ns, MAX(ts.ts + ts.dur) AS end_ns
+            FROM thread_state ts
+            JOIN thread t USING (utid)
+            WHERE t.name = 'UnityMain' AND ts.dur > 0
+            """,
+            tp=tp,
+        )
+        run_rows = query_csv(
             trace,
             """
             SELECT ts.ts AS ts, ts.dur AS dur
             FROM thread_state ts
             JOIN thread t USING (utid)
-            WHERE t.name = 'UnityMain' AND ts.state IN ('Running', 'R') AND ts.dur > 0
+            WHERE t.name = 'UnityMain' AND ts.state = 'Running' AND ts.dur > 0
             ORDER BY ts.ts
             """,
             tp=tp,
         )
     except TraceProcessorError:
         return None
-    intervals = []
-    starts = []
-    for row in rows:
+    intervals: list[tuple[int, int]] = []
+    for row in run_rows:
         try:
             ts = int(float(row.get("ts", "")))
             dur = int(float(row.get("dur", "")))
@@ -1454,15 +1577,19 @@ def _clock_hit_rate(trace: Path, sample_ts: list[int], tp: Path) -> float | None
             intervals.append((ts, ts + dur))
     if not intervals:
         return None
-    intervals.sort()
-    starts = [a for a, _ in intervals]
-    hit = 0
-    for ts in sample_ts:
-        idx = bisect_left(starts, ts)
-        ok = any(intervals[j][0] <= ts < intervals[j][1] for j in (idx - 1, idx) if 0 <= j < len(intervals))
-        if ok:
-            hit += 1
-    return hit / len(sample_ts)
+    cov_start = cov_end = None
+    if cov_rows:
+        try:
+            cov_start = int(float(cov_rows[0].get("start_ns") or ""))
+            cov_end = int(float(cov_rows[0].get("end_ns") or ""))
+        except (TypeError, ValueError):
+            cov_start = cov_end = None
+    return _hit_rate_against_intervals(
+        sample_ts,
+        intervals,
+        coverage_start=cov_start,
+        coverage_end=cov_end,
+    )
 
 
 def _clock_stats(trace: Path, tp: Path) -> list[dict[str, object]]:
@@ -1713,6 +1840,7 @@ def ingest_session_dir(
     long_wait_present = float(long_wait.get("wait_present_ratio", 0.0))
     present_normal = float(long_wait.get("present_ratio_normal", 0.0))
     long_wait_gpu = float(long_wait.get("wait_gpu_ratio", 0.0))
+    long_wait_gpu_known = bool(long_wait.get("wait_gpu_known", True))
 
     def _top3(raw: dict[str, int]) -> str:
         total = sum(raw.values()) or 1
@@ -1722,20 +1850,50 @@ def ingest_session_dir(
         )
 
     if long_frames:
+        gpu_wait_note = (
+            f"唤醒源指向 GPU/呈现={long_wait_gpu:.1%}"
+            if long_wait_gpu_known
+            else "等 GPU/呈现唤醒=不可判（阻塞函数/唤醒源缺失，勿把 0 当排除）"
+        )
         notes.append(
             f"长帧 {long_frames}/{int(long_wait.get('total_frames', 0))} 帧"
             f"(>{long_threshold:.2f}ms = 项目帧预算)："
             f"主线程等待占比={long_wait_ratio:.1%}"
-            f"（唤醒源指向 GPU/呈现={long_wait_gpu:.1%}；呈现链路 swappy/present 覆盖="
+            f"（{gpu_wait_note}；呈现链路 swappy/present 覆盖="
             f"{long_wait_present:.1%}，正常帧={present_normal:.1%}）"
+        )
+        blocked_note = _top3(long_wait.get("blocked") or {}) or (
+            "缺失/NULL" if not long_wait_gpu_known else "无"
+        )
+        waker_note = _top3(long_wait.get("wakers") or {}) or (
+            "缺失/NULL" if not long_wait_gpu_known else "无"
         )
         notes.append(
             f"长帧内主线程状态: {_top3(long_wait.get('states') or {})}"
-            f" | 阻塞函数: {_top3(long_wait.get('blocked') or {}) or '无'}"
-            f" | 唤醒源: {_top3(long_wait.get('wakers') or {}) or '无'}"
+            f" | 阻塞函数: {blocked_note}"
+            f" | 唤醒源: {waker_note}"
         )
     else:
         notes.append(f"没有超过 {long_threshold:.2f}ms 的长帧：长帧主线程等待占比不适用")
+
+    present_pipe = None
+    try:
+        tp_path = Path(tp or TRACE_PROCESSOR)
+
+        def _pp_query(sql: str) -> list[dict[str, str]]:
+            return query_csv(trace, sql, tp=tp_path)
+
+        present_pipe = compute_present_pipeline(
+            _pp_query,
+            (FrameSpan(ts_ns=f.ts_ns, end_ns=f.end_ns) for f in frames),
+            budget_ms=budget_ms,
+            only_over_budget=True,
+        )
+        if present_pipe.note:
+            notes.append(present_pipe.note)
+    except Exception as exc:  # noqa: BLE001 — 管线延迟为增强项，失败不阻断归约
+        notes.append(f"Present 管线延迟不可用: {type(exc).__name__}: {str(exc)[:120]}")
+        present_pipe = None
 
     setpass = 0.0
     particles = 0.0
@@ -1821,17 +1979,14 @@ def ingest_session_dir(
     sp_report: dict[str, Any] = {}
     perf_result: dict[str, Any] = {"measured": False, "source": ""}
     if simpleperf_path.exists():
-        symbol_dir = root / "symbols"
-        if not symbol_dir.exists():
-            meta_symdir = str(meta.get("symbols_dir", "")).strip()
-            if meta_symdir:
-                symbol_dir = Path(meta_symdir)
-        if not symbol_dir.exists() and DEFAULT_SYMBOLS_ZIP.exists():
-            target = root / ".symbols_cache"
-            target.mkdir(exist_ok=True)
-            with zipfile.ZipFile(DEFAULT_SYMBOLS_ZIP) as zf:
-                zf.extractall(target)
-            symbol_dir = target
+        symbol_dir, symbol_notes = ensure_session_symbols(
+            root,
+            meta,
+            preferred_zip=Path(DEFAULT_SYMBOLS_ZIP) if DEFAULT_SYMBOLS_ZIP else None,
+        )
+        notes.extend(symbol_notes)
+        if symbol_dir is None:
+            symbol_dir = root / "symbols"  # 保持后续 exists() 判定为 False
         sp_report = report_dsos(
             simpleperf_path,
             exe=SIMPLEPERF_WIN,
@@ -1886,9 +2041,16 @@ def ingest_session_dir(
             if proto_path.exists():
                 candidates.append((proto_path, "simpleperf dump → trace_processor"))
             candidates.append((simpleperf_path, "trace_processor 直接读 perf.data"))
+            sym_ok = symbol_dir.exists()
             for cand, label in (candidates if to_boottime is not None else ()):
                 if cand.name == "perf.data":
-                    cand = _ensure_symbolized(cand, Path(tp or TRACE_PROCESSOR))
+                    cand = _ensure_symbolized(
+                        cand,
+                        Path(tp or TRACE_PROCESSOR),
+                        symbol_dir=symbol_dir if sym_ok else None,
+                    )
+                    if cand.name == "perf.bundle.tar":
+                        label = f"{label}+bundle"
                 samples, source = samples_from_trace(cand, tp=Path(tp or TRACE_PROCESSOR), thread_pattern="UnityMain%")
                 if not samples:
                     continue
@@ -1897,17 +2059,35 @@ def ingest_session_dir(
                     method_map=method_map, line_map=line_map, source=f"{label};{source}",
                 )
                 if perf_result.get("measured"):
-                    break
-            if to_boottime is not None and not perf_result.get("measured"):
+                    # 有符号目录但 TP 仍几乎全是地址 → 再试 simpleperf --symfs
+                    cov = float(perf_result.get("symbol_coverage", 0.0) or 0.0)
+                    if sym_ok and cov < SYMBOL_COVERAGE_MIN:
+                        notes.append(
+                            f"TraceProcessor 符号覆盖仅 {cov:.0%}，改用 simpleperf --symfs 重试"
+                        )
+                    else:
+                        break
+            need_script = to_boottime is not None and (
+                not perf_result.get("measured")
+                or (
+                    sym_ok
+                    and float(perf_result.get("symbol_coverage", 0.0) or 0.0) < SYMBOL_COVERAGE_MIN
+                )
+            )
+            if need_script:
                 samples, source = samples_from_script(
                     simpleperf_path, exe=SIMPLEPERF_WIN,
-                    symdir=symbol_dir if symbol_dir.exists() else None,
+                    symdir=symbol_dir if sym_ok else None,
                 )
                 if samples:
-                    perf_result = attribute_samples(
+                    alt = attribute_samples(
                         perf_frames, samples, budget_ms=budget_ms, to_boottime=to_boottime,
                         method_map=method_map, line_map=line_map, source=source,
                     )
+                    if alt.get("measured") and float(alt.get("symbol_coverage", 0.0) or 0.0) >= float(
+                        perf_result.get("symbol_coverage", 0.0) or 0.0
+                    ):
+                        perf_result = alt
             if perf_result.get("measured"):
                 notes.append(
                     f"simpleperf 逐帧归因：超预算帧 {perf_result['over_budget_frames']} 帧，"
@@ -2037,7 +2217,8 @@ def ingest_session_dir(
     )
     if clock_hit_rate is not None:
         notes.append(
-            f"simpleperf∩sched 命中率={clock_hit_rate:.3f}（参考文档 A5：应 ≥0.99）"
+            f"simpleperf∩sched 命中率={clock_hit_rate:.3f}"
+            f"（A5：仅计 UnityMain sched 覆盖窗内样本，应 ≥0.99）"
         )
     snap_paths = find_csvs(root / "snapdragon")
     # A9：时间窗重叠聚合 → `*_during`（同期，不是同帧 token 归因）。
@@ -2200,13 +2381,12 @@ def ingest_session_dir(
         notes.append(f"数据健身度: {warn}")
 
     clock_alignment_failed = bool(clock_stats_blocking)
-    # 正式包未配符号：perf 已采样但符号覆盖率过低 → 无法归因到 C# 方法，校验不通过。
-    symbol_gate_failed = perf_measured and perf_symbol_coverage < SYMBOL_COVERAGE_MIN
+    # 符号覆盖不足不再整局 usable=False：Present/GPU/DC 仍可对比；函数级由内核软降级。
     usable = (
         len(frame_ms) >= min_frames
         and unity_threads > 0
         and not clock_alignment_failed
-        and not symbol_gate_failed
+        and bool(quality.get("usable", True))
     )
     reason = None
     if not usable:
@@ -2215,13 +2395,8 @@ def ingest_session_dir(
             reason = (
                 f"时钟对齐失败（stats：{names}）；跨源时间对不齐，结论不可信，建议重采"
             )
-        elif symbol_gate_failed:
-            reason = (
-                f"正式包未配符号：perf 样本符号覆盖率仅 {perf_symbol_coverage:.1%}"
-                f"（<{SYMBOL_COVERAGE_MIN:.0%}），函数退化成地址无法归因到 C# 方法。"
-                "请补充与该构建匹配的 symbols.zip / libil2cpp.sym.so（IL2CPP Release symbols）"
-                "后重新符号化或重采，再入库"
-            )
+        elif quality.get("reasons"):
+            reason = "；".join(str(r) for r in quality["reasons"][:2])
         else:
             reason = (
                 f"有效游戏帧或 Unity 线程不足（frames={len(frame_ms)}, threads={unity_threads}, "
@@ -2314,6 +2489,7 @@ def ingest_session_dir(
             f"频率偏低(最低={freq_drop:.2f})但负载不高：更像闲着降频/锁帧，不判热降频"
         )
     present_idle_ratio = long_wait_present
+    pp = present_pipe  # may be None
 
     return SessionMetrics(
         device=device,
@@ -2347,6 +2523,13 @@ def ingest_session_dir(
         thermal_peak_c=thermal_peak_c,
         thermal_status=thermal_status,
         present_idle_ratio=present_idle_ratio,
+        present_pipeline_measured=bool(pp.measured) if pp else False,
+        present_pipeline_frames=int(pp.frames_matched) if pp else 0,
+        present_gpu_completion_ms=float(pp.gpu_completion_ms) if pp else 0.0,
+        present_pending_release_ms=float(pp.pending_release_ms) if pp else 0.0,
+        present_queued_buffer_ms=float(pp.queued_buffer_ms) if pp else 0.0,
+        present_pipeline_class=str(pp.classification) if pp else "unavailable",
+        present_pipeline_source=str(pp.source) if pp else "",
         perf_measured=perf_measured,
         perf_source=perf_source,
         perf_sample_total=perf_sample_total,

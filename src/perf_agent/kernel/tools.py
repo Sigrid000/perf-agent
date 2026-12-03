@@ -352,6 +352,47 @@ class ReadOnlyToolkit:
             },
         )
 
+    def compare_present_pipeline(self) -> Evidence:
+        """Present 管线三阶段延迟：GPU completion / PendingRelease / QueuedBuffer。"""
+        b, c = self._pair()
+        if not c.present_pipeline_measured and not b.present_pipeline_measured:
+            return self._log(
+                "compare_present_pipeline",
+                c.session_id,
+                "Present 管线 counter 未测量（缺 GPU completion/PendingRelease/QueuedBuffer）",
+                {
+                    "present_pipeline_measured": 0.0,
+                    "present_pipeline_class": "unavailable",
+                },
+            )
+        return self._log(
+            "compare_present_pipeline",
+            c.session_id,
+            (
+                f"Present 管线 class {b.present_pipeline_class or 'n/a'}→"
+                f"{c.present_pipeline_class or 'n/a'}；"
+                f"GPU completion {b.present_gpu_completion_ms:.2f}→"
+                f"{c.present_gpu_completion_ms:.2f}ms；"
+                f"PendingRelease {b.present_pending_release_ms:.2f}→"
+                f"{c.present_pending_release_ms:.2f}ms；"
+                f"QueuedBuffer {b.present_queued_buffer_ms:.2f}→"
+                f"{c.present_queued_buffer_ms:.2f}ms"
+                f"（匹配帧 {b.present_pipeline_frames}→{c.present_pipeline_frames}）"
+            ),
+            {
+                "present_pipeline_measured": 1.0 if c.present_pipeline_measured else 0.0,
+                "base_present_gpu_completion_ms": b.present_gpu_completion_ms,
+                "present_gpu_completion_ms": c.present_gpu_completion_ms,
+                "base_present_pending_release_ms": b.present_pending_release_ms,
+                "present_pending_release_ms": c.present_pending_release_ms,
+                "base_present_queued_buffer_ms": b.present_queued_buffer_ms,
+                "present_queued_buffer_ms": c.present_queued_buffer_ms,
+                "base_present_pipeline_frames": float(b.present_pipeline_frames),
+                "present_pipeline_frames": float(c.present_pipeline_frames),
+                "present_pipeline_class": c.present_pipeline_class or "unavailable",
+            },
+        )
+
     def present_marker_status(self) -> Evidence:
         """呈现/命令 marker 可测性：哪些 marker 有数据、哪些为 0（不可判）。"""
         b, c = self._pair()
@@ -642,6 +683,7 @@ class ReadOnlyToolkit:
             "per_frame_perf_available": bool(cur and cur.perf_measured),
             "per_frame_frames": float(len(cur.perf_frames)) if cur else 0.0,
             "present_pipeline_available": bool(cur and cur.long_frame_wait_present_ratio > 0),
+            "present_pipeline_delay_available": bool(cur and cur.present_pipeline_measured),
             "long_frame_wait_available": bool(cur and cur.long_frame_count > 0),
             "gpu_stats_available": bool(
                 cur and (cur.gpu_read_bw_during > 0 or cur.fs_dc_avg > 0)
@@ -719,6 +761,7 @@ class ReadOnlyToolkit:
             "compare_gpu_stats": self.compare_gpu_stats,
             "compare_gpu_fill": self.compare_gpu_fill,
             "present_marker_status": self.present_marker_status,
+            "compare_present_pipeline": self.compare_present_pipeline,
             "compare_perf_frames": self.compare_perf_frames,
             "compare_function_diff": self.compare_function_diff,
             "frame_samples": self.frame_samples,

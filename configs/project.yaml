@@ -8,7 +8,8 @@ artifacts:
   # Or set PERF_AGENT_BUILD_DIR / PERF_AGENT_APK_* / PERF_AGENT_SYMBOLS_ZIP
   apk_baseline: "<PERF_AGENT_BUILD_DIR>/BossRoom-Android.apk"
   apk_new: "<PERF_AGENT_BUILD_DIR>/BossRoom-Android-new.apk"
-  symbols_zip: "<PERF_AGENT_BUILD_DIR>/BossRoom-Android-il2cpp-symbols.zip"
+  # Must match APK GNU Build ID; prefer versioned Unity IL2CPP pack over legacy name.
+  symbols_zip: "<PERF_AGENT_BUILD_DIR>/BossRoom-Android-3.0.0-v1-IL2CPP.symbols.zip"
 
 tools:
   # Or set PERF_AGENT_TOOLS_ROOT / PERF_AGENT_TRACE_PROCESSOR / ...

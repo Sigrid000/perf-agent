@@ -40,6 +40,8 @@ class SessionMetrics:
     long_frame_wait_present_ratio: float = 0.0
     # 长帧等待里由「GPU/呈现侧唤醒」解释的占比（不依赖 Gfx.WaitForPresent marker）。
     long_frame_wait_gpu_ratio: float = 0.0
+    # False：阻塞函数/唤醒源全空或 NULL，wait_gpu_ratio=0 表示不可判，不能当「已排除等 GPU」。
+    long_frame_wait_gpu_known: bool = True
     long_frame_present_normal_ratio: float = 0.0  # 正常帧里呈现链路占比（对照）
     frame_budget_ms: float = 0.0
     frame_count: int = 0
@@ -73,6 +75,15 @@ class SessionMetrics:
     memory_pressure: float = 0.0  # 0..1
     cpu_freq_ratio: float = 1.0  # vs max; <0.85 suggests throttle
     present_idle_ratio: float = 0.0  # WaitForTargetFPS / pacing wait (GPU not busy)
+    # Present 管线延迟（[F] GPU completion / PendingRelease / QueuedBuffer）。
+    # measured=False 时下列数值不可断言；classification=unavailable|pacing|gpu_bound|queue_backpressure|mixed
+    present_pipeline_measured: bool = False
+    present_pipeline_frames: int = 0
+    present_gpu_completion_ms: float = 0.0
+    present_pending_release_ms: float = 0.0
+    present_queued_buffer_ms: float = 0.0
+    present_pipeline_class: str = "unavailable"
+    present_pipeline_source: str = ""
     # A9：仅按时间窗重叠（aggregate_window）得到的 GPU 指标 → `_during` 后缀。
     # 同期 ≠ 同一帧：这些值不能当成「第 N 帧的渲染工作量」；按帧归因要走 token / fs.frame。
     gpu_read_bw_during: float = 0.0
@@ -234,8 +245,15 @@ def to_session_summary(s: SessionMetrics) -> dict[str, Any]:
         "long_frame_wait_ratio": float(s.long_frame_wait_ratio),
         "long_frame_wait_present_ratio": float(s.long_frame_wait_present_ratio),
         "long_frame_wait_gpu_ratio": float(s.long_frame_wait_gpu_ratio),
+        "long_frame_wait_gpu_known": bool(s.long_frame_wait_gpu_known),
         "long_frame_present_normal_ratio": float(s.long_frame_present_normal_ratio),
         "present_idle_ratio": float(s.present_idle_ratio),
+        "present_pipeline_measured": bool(s.present_pipeline_measured),
+        "present_pipeline_frames": int(s.present_pipeline_frames),
+        "present_gpu_completion_ms": float(s.present_gpu_completion_ms),
+        "present_pending_release_ms": float(s.present_pending_release_ms),
+        "present_queued_buffer_ms": float(s.present_queued_buffer_ms),
+        "present_pipeline_class": str(s.present_pipeline_class),
         # ---- 渲染计数器（float / int）----
         "fs_dc_avg": float(s.fs_dc_avg),
         "fs_batches_avg": float(s.fs_batches_avg),
