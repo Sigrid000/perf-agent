@@ -287,23 +287,24 @@ class ReadOnlyToolkit:
         return self._log(
             "compare_gpu_stats",
             c.session_id,
-            f"GPU bw {b.gpu_read_bw:.1f}→{c.gpu_read_bw:.1f}; busy {b.gpu_busy_avg:.1f}→{c.gpu_busy_avg:.1f}; "
+            f"GPU bw_during {b.gpu_read_bw_during:.1f}→{c.gpu_read_bw_during:.1f}; "
+            f"busy_during {b.gpu_busy_avg_during:.1f}→{c.gpu_busy_avg_during:.1f}; "
             f"shader_core {b.gpu_shader_active:.0f}→{c.gpu_shader_active:.0f}"
             f"(ratio {b.gpu_shader_ratio:.1f}→{c.gpu_shader_ratio:.1f}，翻高≈过度绘制/着色变重); "
             f"setpass {b.setpass:.0f}→{c.setpass:.0f}; particles {b.particles:.0f}→{c.particles:.0f}"
             + (f"; 缺计数器={c.gpu_fill_missing}(相关维度不可判)" if c.gpu_fill_missing else ""),
             {
-                "base_gpu_read_bw": b.gpu_read_bw,
-                "gpu_read_bw": c.gpu_read_bw,
-                "base_gpu_busy": b.gpu_busy_avg,
-                "gpu_busy": c.gpu_busy_avg,
+                "base_gpu_read_bw_during": b.gpu_read_bw_during,
+                "gpu_read_bw_during": c.gpu_read_bw_during,
+                "base_gpu_busy_avg_during": b.gpu_busy_avg_during,
+                "gpu_busy_avg_during": c.gpu_busy_avg_during,
                 "base_gpu_shader_active": b.gpu_shader_active,
                 "gpu_shader_active": c.gpu_shader_active,
                 "base_gpu_shader_ratio": b.gpu_shader_ratio,
                 "gpu_shader_ratio": c.gpu_shader_ratio,
                 "gpu_fill_missing": c.gpu_fill_missing,
-                "base_gpu_freq_min": b.gpu_freq_min,
-                "gpu_freq_min": c.gpu_freq_min,
+                "base_gpu_freq_min_during": b.gpu_freq_min_during,
+                "gpu_freq_min_during": c.gpu_freq_min_during,
                 "base_setpass": b.setpass,
                 "setpass": c.setpass,
                 "base_particles": b.particles,
@@ -325,8 +326,8 @@ class ReadOnlyToolkit:
         """GPU 填充/着色负载的标量化对比：给出『×倍』与『缺哪些计数器』，便于收敛。"""
         b, c = self._pair()
         scale = (c.gpu_shader_active / b.gpu_shader_active) if b.gpu_shader_active > 0 else 0.0
-        b_work = b.gpu_busy_avg * b.gpu_freq_min
-        c_work = c.gpu_busy_avg * c.gpu_freq_min
+        b_work = b.gpu_busy_avg_during * b.gpu_freq_min_during
+        c_work = c.gpu_busy_avg_during * c.gpu_freq_min_during
         work_scale = (c_work / b_work) if b_work > 0 else 0.0
         missing = c.gpu_fill_missing or "none"
         return self._log(
@@ -346,8 +347,8 @@ class ReadOnlyToolkit:
                 "work_scale": work_scale,
                 "base_gpu_shader_ratio": b.gpu_shader_ratio,
                 "gpu_shader_ratio": c.gpu_shader_ratio,
-                "base_gpu_busy": b.gpu_busy_avg,
-                "gpu_busy": c.gpu_busy_avg,
+                "base_gpu_busy_avg_during": b.gpu_busy_avg_during,
+                "gpu_busy_avg_during": c.gpu_busy_avg_during,
             },
         )
 
@@ -572,7 +573,11 @@ class ReadOnlyToolkit:
         )
 
     def spot_check_other_sessions(self) -> Evidence:
-        """Cheap verification: same-intent metric direction on other current sessions."""
+        """Cheap verification: same-intent metric direction on other current sessions.
+
+        没有其他可用局时跳过（``spot_skipped=1``、``spot_consistent=1``），不挡结论；
+        有其他局时才要求同向信号一致。
+        """
         seg = self.suspicious.scene_segment
         others = [
             s
@@ -582,36 +587,48 @@ class ReadOnlyToolkit:
             and s.session_id != self.suspicious.current_session
             and s.usable
         ]
+        if not others:
+            return self._log(
+                "spot_check_other_sessions",
+                self.suspicious.current_session,
+                "无其他可用局，定点验证跳过",
+                {"spot_consistent": 1.0, "spot_skipped": 1.0},
+            )
+
         branch = self.suspicious.branch.value
         if branch == "cpu":
             ratios = {s.session_id: s.wait_commands_ratio for s in others}
-            ok = all(r >= 0.25 for r in ratios.values()) if ratios else False
+            ok = all(r >= 0.25 for r in ratios.values())
             metric = "WaitForCommands"
         elif branch == "loading":
             ratios = {s.session_id: s.loading_overlap_ratio for s in others}
-            ok = all(r >= 0.20 for r in ratios.values()) if ratios else False
+            ok = all(r >= 0.20 for r in ratios.values())
             metric = "loading_overlap"
         elif branch == "scheduler":
             ratios = {s.session_id: s.runnable_ratio for s in others}
-            ok = all(r >= 0.30 for r in ratios.values()) if ratios else False
+            ok = all(r >= 0.30 for r in ratios.values())
             metric = "runnable"
         else:
             present = {s.session_id: s.wait_present_ratio for s in others}
             if any(r > 0 for r in present.values()):
                 ratios = present
-                ok = all(r >= 0.35 for r in ratios.values()) if ratios else False
+                ok = all(r >= 0.35 for r in ratios.values())
                 metric = "WaitForPresent"
             else:
                 # release 包没有 WaitForPresent marker：用长帧主线程等待占比做同向验证。
                 ratios = {s.session_id: s.long_frame_wait_ratio for s in others}
-                ok = all(r >= 0.45 for r in ratios.values()) if ratios else False
+                ok = all(r >= 0.45 for r in ratios.values())
                 metric = "长帧主线程等待占比"
 
         return self._log(
             "spot_check_other_sessions",
             self.suspicious.current_session,
             f"其他局 {metric} 一致性={ok}; {ratios}",
-            {"spot_consistent": 1.0 if ok else 0.0, **{f"m_{k}": v for k, v in ratios.items()}},
+            {
+                "spot_consistent": 1.0 if ok else 0.0,
+                "spot_skipped": 0.0,
+                **{f"m_{k}": v for k, v in ratios.items()},
+            },
         )
 
     def list_signals(self) -> Evidence:
@@ -626,7 +643,9 @@ class ReadOnlyToolkit:
             "per_frame_frames": float(len(cur.perf_frames)) if cur else 0.0,
             "present_pipeline_available": bool(cur and cur.long_frame_wait_present_ratio > 0),
             "long_frame_wait_available": bool(cur and cur.long_frame_count > 0),
-            "gpu_stats_available": bool(cur and (cur.gpu_read_bw > 0 or cur.fs_dc_avg > 0)),
+            "gpu_stats_available": bool(
+                cur and (cur.gpu_read_bw_during > 0 or cur.fs_dc_avg > 0)
+            ),
         }
         return self._log(
             "list_signals",

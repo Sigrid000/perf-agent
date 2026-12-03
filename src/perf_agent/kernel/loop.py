@@ -30,8 +30,8 @@ def _num(ev, key: str, default: float = 0.0) -> float:
 
 def _gpu_stats_supported(ev) -> tuple[bool, str]:
     """Whether compare_gpu_stats numbers show a real (non-degenerate) GPU-side rise."""
-    base_bw = _num(ev, "base_gpu_read_bw"); cur_bw = _num(ev, "gpu_read_bw")
-    base_busy = _num(ev, "base_gpu_busy"); cur_busy = _num(ev, "gpu_busy")
+    base_bw = _num(ev, "base_gpu_read_bw_during"); cur_bw = _num(ev, "gpu_read_bw_during")
+    base_busy = _num(ev, "base_gpu_busy_avg_during"); cur_busy = _num(ev, "gpu_busy_avg_during")
     base_p = _num(ev, "base_particles"); cur_p = _num(ev, "particles")
     base_sp = _num(ev, "base_setpass"); cur_sp = _num(ev, "setpass")
     base_dc = _num(ev, "base_dc"); cur_dc = _num(ev, "dc")
@@ -251,6 +251,53 @@ def _render_placeholders(text: str, evidence: list[Evidence]) -> str:
     return re.sub(r"\{\{([^}]+)\}\}", repl, text or "")
 
 
+def _latest_spot_check(evidence: list[Evidence]) -> Evidence | None:
+    for ev in reversed(evidence):
+        if ev.query == "spot_check_other_sessions":
+            return ev
+    return None
+
+
+def _spot_check_blocks_conclusion(evidence: list[Evidence]) -> tuple[bool, str]:
+    """定点验证未通过时挡结论；跳过（无其他局）或一致则放行。"""
+    ev = _latest_spot_check(evidence)
+    if ev is None:
+        return True, "缺少定点验证证据"
+    if _num(ev, "spot_skipped") >= 1.0:
+        return False, "ok"
+    if _num(ev, "spot_consistent") >= 1.0:
+        return False, "ok"
+    return True, "定点验证未通过：其他局同向信号不一致，不能只凭这一对下结论"
+
+
+def _ensure_spot_check(
+    sandbox: ReadOnlySandbox,
+    toolkit: ReadOnlyToolkit,
+    board: FactBoard,
+    *,
+    store: Any | None,
+    runlog: Any | None,
+) -> Evidence:
+    """结论前强制跑定点验证：规划器/模型没调也由代码补上。"""
+    existing = _latest_spot_check(toolkit.evidence)
+    if existing is not None:
+        return existing
+    step = PlanStep(
+        kind="tool",
+        tool="spot_check_other_sessions",
+        hypothesis="定点验证（代码强制）",
+        expected_evidence="其他可用局同向信号一致，或无其他局可跳过",
+    )
+    ev = sandbox.dispatch("spot_check_other_sessions")
+    if store is not None:
+        store.append(ev)
+    if runlog is not None:
+        runlog.tool("spot_check_other_sessions", ev.evidence_id, ev.summary)
+        runlog.event("spot_check_forced", evidence_id=ev.evidence_id)
+    _update_board_from_evidence(board, step, ev)
+    return ev
+
+
 def _checkpoint_path(checkpoint_dir: Path, round_i: int) -> Path:
     return checkpoint_dir / f"round_{round_i:03d}.json"
 
@@ -391,6 +438,17 @@ def run_kernel(
             )
 
         if step.kind == "draw_conclusion":
+            # 定点验证：结论前由代码强制执行（规划器/LLM 没调也会补跑）。
+            # 有其他局且方向不一致 → 拒收结论，继续挖或交给停滞交人；无其他局则跳过。
+            try:
+                _ensure_spot_check(
+                    sandbox, toolkit, board, store=store, runlog=runlog
+                )
+            except SandboxViolation as exc:
+                if runlog is not None:
+                    runlog.event("sandbox_blocked", tool="spot_check_other_sessions", error=str(exc))
+                raise
+
             ok, reason = _validate_conclusion(step, toolkit, board, suspicious.branch)
             if not ok or len(board.excluded) < 1:
                 reason = reason if not ok else "未排除竞争假设"
@@ -412,6 +470,39 @@ def run_kernel(
                     message=f"未下结论：{reason}",
                     rounds=round_i,
                 )
+
+            blocked, spot_reason = _spot_check_blocks_conclusion(toolkit.evidence)
+            if blocked:
+                board.pending.append(
+                    FactItem(
+                        text=f"结论被拒（定点验证）: {spot_reason}",
+                        expected_if_true="其他局同向再现，或排除偶发后重测",
+                    )
+                )
+                stagnant += 1
+                if ckpt_dir is not None:
+                    _save_checkpoint(
+                        ckpt_dir, round_i, board, toolkit.evidence,
+                        getattr(planner, "_phase", 0), suspicious,
+                    )
+                if runlog is not None:
+                    runlog.event(
+                        "spot_check_rejected",
+                        reason=spot_reason,
+                        stagnant=stagnant,
+                        round=round_i,
+                    )
+                # 规则规划器往往会立刻再下结论；两轮定点不过就交人，避免空转。
+                if stagnant >= 2:
+                    return KernelResult(
+                        status="handoff",
+                        fact_board=board,
+                        evidence=toolkit.evidence,
+                        message=f"未下结论：{spot_reason}",
+                        rounds=round_i,
+                    )
+                continue
+
             # 占位符渲染：{{ev_3.base_p95_ms}} → 真实数字，避免模型抄错/幻觉
             conclusion_text = _render_placeholders(
                 step.conclusion_text or "", toolkit.evidence
@@ -420,6 +511,13 @@ def run_kernel(
                 hops=[CausalHop(label=l, evidence_id=e) for l, e in (step.hop_evidence or [])],
                 conclusion=conclusion_text,
             )
+            spot_ev = _latest_spot_check(toolkit.evidence)
+            if spot_ev is not None and _num(spot_ev, "spot_skipped") < 1.0:
+                # 有其他局且已通过：把定点验证挂进因果链，报告可追溯。
+                if not any(eid == spot_ev.evidence_id for _, eid in (step.hop_evidence or [])):
+                    chain.hops.append(
+                        CausalHop(label="跨局定点验证", evidence_id=spot_ev.evidence_id)
+                    )
             board.confirmed.append(
                 FactItem(
                     text=chain.conclusion,
@@ -739,12 +837,12 @@ def _update_board_from_evidence(board: FactBoard, step: PlanStep, ev) -> None:
                 FactItem(text="内存压力不明显", evidence_ids=[ev.evidence_id])
             )
     elif q == "compare_gpu_stats":
-        base_bw = float(nums.get("base_gpu_read_bw", 0))
-        cur_bw = float(nums.get("gpu_read_bw", 0))
-        base_busy = float(nums.get("base_gpu_busy", 0))
-        cur_busy = float(nums.get("gpu_busy", 0))
-        base_freq = float(nums.get("base_gpu_freq_min", 0))
-        cur_freq = float(nums.get("gpu_freq_min", 0))
+        base_bw = float(nums.get("base_gpu_read_bw_during", 0))
+        cur_bw = float(nums.get("gpu_read_bw_during", 0))
+        base_busy = float(nums.get("base_gpu_busy_avg_during", 0))
+        cur_busy = float(nums.get("gpu_busy_avg_during", 0))
+        base_freq = float(nums.get("base_gpu_freq_min_during", 0))
+        cur_freq = float(nums.get("gpu_freq_min_during", 0))
         base_particles = float(nums.get("base_particles", 0))
         cur_particles = float(nums.get("particles", 0))
         base_setpass = float(nums.get("base_setpass", 0))
@@ -803,7 +901,14 @@ def _update_board_from_evidence(board: FactBoard, step: PlanStep, ev) -> None:
                 )
             )
     elif q == "spot_check_other_sessions":
-        if float(nums.get("spot_consistent", 0)) >= 1.0:
+        if float(nums.get("spot_skipped", 0)) >= 1.0:
+            board.confirmed.append(
+                FactItem(
+                    text="定点验证跳过：无其他可用局可对照",
+                    evidence_ids=[ev.evidence_id],
+                )
+            )
+        elif float(nums.get("spot_consistent", 0)) >= 1.0:
             board.confirmed.append(
                 FactItem(text="其他局定点验证方向一致", evidence_ids=[ev.evidence_id])
             )
@@ -812,7 +917,7 @@ def _update_board_from_evidence(board: FactBoard, step: PlanStep, ev) -> None:
                 FactItem(
                     text="定点验证未完全一致",
                     evidence_ids=[ev.evidence_id],
-                    expected_if_true="复核是否偶发",
+                    expected_if_true="复核是否偶发，或回去继续挖",
                 )
             )
     elif q == "compare_gpu_fill":

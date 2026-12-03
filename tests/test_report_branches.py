@@ -34,7 +34,7 @@ def _sessions(branch: Branch) -> list[SessionMetrics]:
             scene_segment="boss_ult",
             over_budget_ratio=0.40,
             wait_present_ratio=0.55,
-            gpu_read_bw=220.0,
+            gpu_read_bw_during=220.0,
             setpass=140,
             particles=4000,
         )

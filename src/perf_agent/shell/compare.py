@@ -18,9 +18,9 @@ class SegmentAgg:
     wait_present_ratio: float
     long_frame_wait_ratio: float
     long_frame_wait_present_ratio: float
-    gpu_read_bw: float
-    gpu_busy_avg: float
-    gpu_freq_min: float
+    gpu_read_bw_during: float
+    gpu_busy_avg_during: float
+    gpu_freq_min_during: float
     setpass: float
     particles: float
     perf_script_ms: float
@@ -65,9 +65,12 @@ def aggregate_usable(sessions: list[SessionMetrics]) -> list[SegmentAgg]:
                 long_frame_wait_gpu_ratio=_avg([g.long_frame_wait_gpu_ratio for g in group]),
                 long_frames_avg=_avg([float(g.long_frame_count) for g in group]),
                 dc_avg=_avg([g.fs_dc_avg for g in group]),
-                gpu_read_bw=_avg([g.gpu_read_bw for g in group]),
-                gpu_busy_avg=_avg([g.gpu_busy_avg for g in group]),
-                gpu_freq_min=min((g.gpu_freq_min for g in group if g.gpu_freq_min > 0), default=0.0),
+                gpu_read_bw_during=_avg([g.gpu_read_bw_during for g in group]),
+                gpu_busy_avg_during=_avg([g.gpu_busy_avg_during for g in group]),
+                gpu_freq_min_during=min(
+                    (g.gpu_freq_min_during for g in group if g.gpu_freq_min_during > 0),
+                    default=0.0,
+                ),
                 setpass=_avg([g.setpass for g in group]),
                 particles=_avg([g.particles for g in group]),
                 perf_script_ms=_avg([g.perf_script_ms for g in group]),

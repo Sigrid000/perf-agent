@@ -34,8 +34,8 @@ def _mut_cpu(raw: dict[str, Any]) -> dict[str, Any]:
         row["wait_commands_ratio"] = 0.52
         row["particles"] = 800
         row["setpass"] = 85
-        row["gpu_busy_avg"] = 0
-        row["gpu_read_bw"] = 0
+        row["gpu_busy_avg_during"] = 0
+        row["gpu_read_bw_during"] = 0
         row["loading_overlap_ratio"] = 0.0
 
     return _for_current(raw, f)

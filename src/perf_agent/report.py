@@ -16,7 +16,7 @@ def fill_placeholders(template: str, evidence: list[Evidence]) -> str:
     emap = _evidence_map(evidence)
 
     def repl(match: re.Match[str]) -> str:
-        # {{ev_3.p95_ms}} or {{ev_3.gpu_read_bw}}
+        # {{ev_3.p95_ms}} or {{ev_3.gpu_read_bw_during}}
         body = match.group(1)
         if "." not in body:
             return match.group(0)
@@ -78,9 +78,9 @@ _METRIC_FIELDS: dict[str, list[tuple[str, str, str]]] = {
         ("内存压力", "base_memory_pressure", "memory_pressure"),
     ],
     "compare_gpu_stats": [
-        ("GPU 读带宽", "base_gpu_read_bw", "gpu_read_bw"),
-        ("GPU Busy", "base_gpu_busy", "gpu_busy"),
-        ("GPU 最低频率", "base_gpu_freq_min", "gpu_freq_min"),
+        ("GPU 读带宽(同期)", "base_gpu_read_bw_during", "gpu_read_bw_during"),
+        ("GPU Busy(同期)", "base_gpu_busy_avg_during", "gpu_busy_avg_during"),
+        ("GPU 最低频率(同期)", "base_gpu_freq_min_during", "gpu_freq_min_during"),
         ("着色核心工作量", "base_gpu_shader_active", "gpu_shader_active"),
         ("着色核心比", "base_gpu_shader_ratio", "gpu_shader_ratio"),
         ("SetPass", "base_setpass", "setpass"),
@@ -175,8 +175,8 @@ def _render_header(shell: ShellResult) -> list[str]:
                 f"{a.over_budget_ratio:.1%} | {a.long_frames_avg:.0f} | "
                 f"{a.long_frame_wait_ratio:.1%} | {a.long_frame_wait_gpu_ratio:.1%} | "
                 f"{a.dc_avg:.0f} | "
-                f"{a.particles:.0f}p/{a.setpass:.0f}sp | {a.gpu_busy_avg:.0f}% | "
-                f"{a.gpu_freq_min:.0f} |"
+                f"{a.particles:.0f}p/{a.setpass:.0f}sp | {a.gpu_busy_avg_during:.0f}% | "
+                f"{a.gpu_freq_min_during:.0f} |"
             )
 
     if shell.function_diffs:

@@ -1,28 +1,31 @@
 r"""Boss Room APK/pair smoke check for perf-agent-mvp.
 
-Verifies the baseline/new APKs under D:\BossRoom\Builds\Android and the
-IL2CPP symbol pack, then prints the minimal session labels needed for
-`python scripts/run_session.py`.
+Reads artifact paths from env (see .env.example / paths.py):
+  PERF_AGENT_BUILD_DIR, PERF_AGENT_APK_BASELINE, PERF_AGENT_APK_CURRENT,
+  PERF_AGENT_SYMBOLS_ZIP, PERF_AGENT_AAPT
 """
 from __future__ import annotations
 
 import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILD_DIR = Path(r"D:\BossRoom\Builds\Android")
-BASELINE_APK = BUILD_DIR / "BossRoom-Android.apk"
-NEW_APK = BUILD_DIR / "BossRoom-Android-new.apk"
-SYMBOLS_ZIP = BUILD_DIR / "BossRoom-Android-il2cpp-symbols.zip"
-AAPT = Path(
-    r"D:\unity\edit\6000.0.52f1\Editor\Data\PlaybackEngines\AndroidPlayer\SDK\build-tools\34.0.0\aapt.exe"
+sys.path.insert(0, str(ROOT / "src"))
+
+from perf_agent.ingest.paths import (  # noqa: E402
+    AAPT,
+    APK_BASELINE,
+    APK_CURRENT,
+    BUILD_DIR,
+    SYMBOLS_ZIP,
 )
 
 
 def aapt_info(apk: Path) -> dict[str, str]:
-    if not AAPT.exists():
-        return {"error": "aapt not found"}
+    if AAPT is None or not AAPT.exists():
+        return {"error": "aapt not found (set PERF_AGENT_AAPT)"}
     proc = subprocess.run(
         [str(AAPT), "dump", "badging", str(apk)],
         capture_output=True,
@@ -43,7 +46,7 @@ def aapt_info(apk: Path) -> dict[str, str]:
 def main() -> int:
     print("Boss Room pair check")
     print(f"build dir: {BUILD_DIR}")
-    for label, apk in (("baseline", BASELINE_APK), ("current/new", NEW_APK)):
+    for label, apk in (("baseline", APK_BASELINE), ("current/new", APK_CURRENT)):
         print(f"\n== {label}: {apk.name} ==")
         if not apk.exists():
             print("MISSING APK")
@@ -69,9 +72,9 @@ def main() -> int:
     same = False
     try:
         same = (
-            aapt_info(BASELINE_APK).get("package") == aapt_info(NEW_APK).get("package")
-            and BASELINE_APK.exists()
-            and NEW_APK.exists()
+            aapt_info(APK_BASELINE).get("package") == aapt_info(APK_CURRENT).get("package")
+            and APK_BASELINE.exists()
+            and APK_CURRENT.exists()
         )
     except Exception:
         same = False

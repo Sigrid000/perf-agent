@@ -95,7 +95,8 @@ function Get-ApkBuildId([string]$apk) {
 if (-not $ApkName) {
   $ApkName = if ($Variant -eq 'current') { 'BossRoom-Android-new.apk' } else { 'BossRoom-Android.apk' }
 }
-$perfRegression = if ($PSBoundParameters.ContainsKey('PerfRegression')) {
+# 注意：PowerShell 参数名大小写不敏感，不能再用 $perfRegression 覆盖 [switch]$PerfRegression。
+$perfRegressionArg = if ($PSBoundParameters.ContainsKey('PerfRegression')) {
   if ($PerfRegression) { 'on' } else { 'off' }
 } else {
   if ($Variant -eq 'current') { 'on' } else { 'off' }
@@ -112,7 +113,7 @@ New-Item -ItemType Directory -Force -Path $BuildOutput | Out-Null
 
 Write-Host "==== BossRoom build ====" -ForegroundColor Cyan
 Write-Host "  variant        = $Variant"
-Write-Host "  perfRegression = $perfRegression  (FS_PROBE=$FsProbe)"
+Write-Host "  perfRegression = $perfRegressionArg  (FS_PROBE=$FsProbe)"
 Write-Host "  apk            = $apkPath"
 Write-Host "  log            = $logFile"
 
@@ -126,13 +127,22 @@ $unityArgs = @(
   '-logFile', $logFile,
   '-buildOutput', $BuildOutput,
   '-apkName', $ApkName,
-  '-perfRegression', $perfRegression,
+  '-perfRegression', $perfRegressionArg,
   '-fsProbe', $FsProbe
 )
 Write-Host "  unity ..." -ForegroundColor DarkGray
-& $UnityExe @unityArgs
-$unityExit = $LASTEXITCODE
-if ($unityExit -ne 0) {
+# Windows MAX_PATH=260：Cursor sandbox 会把 GRADLE_USER_HOME 指到超长 Temp 路径，
+# 导致 ninja Stat(libswappy.a) 失败。强制短路径 + Start-Process -Wait 拿可靠 ExitCode。
+$gradleHome = 'D:\gradle'
+$tmpHome = 'D:\tmp'
+New-Item -ItemType Directory -Force -Path $gradleHome, $tmpHome | Out-Null
+$env:GRADLE_USER_HOME = $gradleHome
+$env:TEMP = $tmpHome
+$env:TMP = $tmpHome
+Write-Host "  GRADLE_USER_HOME=$env:GRADLE_USER_HOME  TEMP=$env:TEMP" -ForegroundColor DarkGray
+$unityProc = Start-Process -FilePath $UnityExe -ArgumentList $unityArgs -Wait -PassThru -NoNewWindow
+$unityExit = $unityProc.ExitCode
+if ($null -eq $unityExit -or $unityExit -ne 0) {
   throw "Unity build failed (exit=$unityExit). 详见日志: $logFile"
 }
 

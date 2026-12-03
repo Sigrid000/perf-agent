@@ -37,7 +37,8 @@ def main() -> int:
     if token_by_frame:
         items = list(token_by_frame.items())[:10]
         print("  样例（app_frame -> token）：", items)
-        print("  若整体为 {}，说明 FrameTimingManager 未取到数据（可能未开 Frame Timing Stats 或 release 包未授权）。")
+    else:
+        print("  空：游戏未写入 fs.frame_token（检查 libfsprobe AChoreographer 路径 / API≥33）。")
 
     # 2) 系统 FrameTimeline 表：行数 + 哪个进程
     rows_all = query_csv(
@@ -129,9 +130,9 @@ def main() -> int:
             print("\n结论：部分命中，需进一步比对 trace 中 fs.frame_token 与 display_frame_token 的取值范围。")
     else:
         print("\n[结论] 没有采集到 fs.frame_token。请检查：")
-        print("  1. 构建时是否传了 -fsProbe on；")
-        print("  2. BossRoomBuild 是否已打开 PlayerSettings.enableFrameTimingStats；")
-        print("  3. 设备/ROM 是否允许 FrameTimingManager 读取（部分厂商 ROM 限制）。")
+        print("  1. 构建时是否传了 -fsProbe on，且 Plugins 里是带 token 的新 libfsprobe.so；")
+        print("  2. 设备 API ≥ 33（AChoreographer vsyncId）；更老系统写不出可 JOIN 的 token；")
+        print("  3. Perfetto 采集是否打开了 atrace/app 计数器（ATrace_setCounter 才进 trace）。")
 
     print("\n" + "=" * 70)
     return 0

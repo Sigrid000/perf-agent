@@ -40,18 +40,19 @@ def _apply(metrics: SessionMetrics, data: dict) -> None:
     metrics.gpu_shader_ratio = float(data.get("shader_ratio", 0.0) or 0.0)
     missing = data.get("missing_metrics") or []
     metrics.gpu_fill_missing = ",".join(str(m) for m in missing)
-    # Bridge into the generic GPU fields only where still unset (Snapdragon wins).
-    if util > 0 and metrics.gpu_busy_avg <= 0:
-        metrics.gpu_busy_avg = util
-    elif busy_real > 0 and metrics.gpu_busy_avg <= 0:
+    # Bridge into the generic GPU `*_during` fields only where still unset (Snapdragon wins).
+    # These are time-window peers (A9), not per-frame token attributions.
+    if util > 0 and metrics.gpu_busy_avg_during <= 0:
+        metrics.gpu_busy_avg_during = util
+    elif busy_real > 0 and metrics.gpu_busy_avg_during <= 0:
         # GPU_ACTIVE cycles ÷ (时长 × 频率)：用现有计数器算出的真实利用率，无需重采。
-        metrics.gpu_busy_avg = busy_real
-    elif busy_est > 0 and metrics.gpu_busy_avg <= 0:
-        metrics.gpu_busy_avg = busy_est
-    if read_bw > 0 and metrics.gpu_read_bw <= 0:
-        metrics.gpu_read_bw = read_bw
-    if freq_min > 0 and metrics.gpu_freq_min <= 0:
-        metrics.gpu_freq_min = freq_min
+        metrics.gpu_busy_avg_during = busy_real
+    elif busy_est > 0 and metrics.gpu_busy_avg_during <= 0:
+        metrics.gpu_busy_avg_during = busy_est
+    if read_bw > 0 and metrics.gpu_read_bw_during <= 0:
+        metrics.gpu_read_bw_during = read_bw
+    if freq_min > 0 and metrics.gpu_freq_min_during <= 0:
+        metrics.gpu_freq_min_during = freq_min
     metrics.gpu_source = str(data.get("source", ""))
 
 

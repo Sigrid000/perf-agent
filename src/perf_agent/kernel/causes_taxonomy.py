@@ -37,7 +37,7 @@ CAUSES: tuple[Cause, ...] = (
         Branch.GPU,
         "半透明/粒子过度绘制",
         "WaitForPresent↑; particles/setpass↑; GPU busy↑; 带宽↑",
-        "大招/特效段 particles、半透明 pass、gpu_read_bw 相对基线升高；脚本/GC 不解释",
+        "大招/特效段 particles、半透明 pass、gpu_read_bw_during 相对基线升高；脚本/GC 不解释",
         "手游最常见之一；全屏软粒子极易命中",
     ),
     Cause(
@@ -52,7 +52,7 @@ CAUSES: tuple[Cause, ...] = (
         "gpu.bandwidth_texture",
         Branch.GPU,
         "带宽/大纹理/频繁 Resolve",
-        "gpu_read_bw / 写带宽↑; 大 RT/多相机; 贴图流式尖峰",
+        "gpu_read_bw_during / 写带宽↑; 大 RT/多相机; 贴图流式尖峰",
         "带宽 counter 与帧超时对齐；贴图尺寸/格式相对基线变差",
     ),
     Cause(

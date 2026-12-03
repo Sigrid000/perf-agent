@@ -53,7 +53,7 @@ def main() -> int:
             "ev_2", "compare_gpu_stats", "h", "particles 148→2149; setpass 60→69",
             {"base_particles": 148.0, "particles": 2149.0,
              "base_setpass": 60.0, "setpass": 69.0,
-             "base_gpu_read_bw": 33791.6, "gpu_read_bw": 35095.5},
+             "base_gpu_read_bw_during": 33791.6, "gpu_read_bw_during": 35095.5},
         ),
     ]
 

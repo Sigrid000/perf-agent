@@ -14,9 +14,17 @@ from pathlib import Path
 from typing import Any
 
 from perf_agent.ingest.identity import segment_key, thread_role, trace_content_hash
-from perf_agent.ingest.paths import BUDGET_MS, CONFIGS, SIMPLEPERF_WIN, TRACE_PROCESSOR
+from perf_agent.ingest.paths import (
+    BUDGET_MS,
+    CONFIGS,
+    LLVM_BIN,
+    SIMPLEPERF_WIN,
+    SYMBOLS_ZIP,
+    TRACE_PROCESSOR,
+    UNITY_BUILD_CACHE,
+)
 
-DEFAULT_SYMBOLS_ZIP = Path(r"D:\BossRoom\Builds\Android\BossRoom-Android-il2cpp-symbols.zip")
+DEFAULT_SYMBOLS_ZIP = SYMBOLS_ZIP
 FS_SEGMENT_NAMES = {0: "menu", 1: "explore", 2: "boss_phase2", 3: "boss_ult"}
 from perf_agent.ingest.quality import evaluate
 from perf_agent.ingest.perf_import import dump_perf_proto
@@ -371,19 +379,16 @@ def _windows(rows: list[dict[str, str]]) -> list[FrameWindow]:
     return out
 
 
-_BUILD_CACHE = Path(
-    r"D:\BossRoom\BossRoom-v3.0.0\com.unity.multiplayer.samples.coop-main\Library\Bee\artifacts\Android"
-)
-_LLVM_BIN = Path(
-    r"D:\unity\edit\6000.0.52f1\Editor\Data\PlaybackEngines\AndroidPlayer\NDK\toolchains\llvm\prebuilt\windows-x86_64\bin"
-)
-
-
 def _build_sym_dirs() -> list[str]:
-    """构建缓存里 build-id 与 APK 一致的带符号库目录（libil2cpp + libunity）。"""
+    """构建缓存里 build-id 与 APK 一致的带符号库目录（libil2cpp + libunity）。
+
+    需设置 PERF_AGENT_UNITY_BUILD_CACHE 指向 Unity Bee Android artifacts 根目录。
+    """
     dirs: list[str] = []
+    if UNITY_BUILD_CACHE is None:
+        return dirs
     for rel in ("il2cppOutput/build/arm64-v8a", "libunity/arm64-v8a"):
-        d = _BUILD_CACHE / rel
+        d = UNITY_BUILD_CACHE / rel
         if d.exists():
             dirs.append(str(d))
     return dirs
@@ -400,8 +405,8 @@ def _ensure_symbolized(trace: Path, tp: Path) -> Path:
     if not dirs:
         return trace
     env = os.environ.copy()
-    if _LLVM_BIN.exists():
-        env["PATH"] = str(_LLVM_BIN) + os.pathsep + env.get("PATH", "")
+    if LLVM_BIN is not None and LLVM_BIN.exists():
+        env["PATH"] = str(LLVM_BIN) + os.pathsep + env.get("PATH", "")
     try:
         proc = subprocess.run(
             [str(tp), "bundle", "--symbol-paths", ",".join(dirs), str(trace), str(bundle)],
@@ -857,10 +862,37 @@ def _opt_int(value: Any) -> int | None:
 def _fs_token_by_frame(trace: Path, *, tp: Path) -> dict[int, int]:
     """B：游戏上报的 (应用帧 fs.frame → 显示侧 token) 配对。
 
-    FsProbe 每次从 FrameTimingManager 拿到新 timing 时，同时写两个计数器：
-    `fs.frame_token`(=该帧 frameIdentifier/token) 与 `fs.frame_token_for`(=它属于哪个 fs.frame)。
-    这里按写入顺序把二者配成 dict[应用帧] = token —— 因此 token 的 present 延迟不会导致错位。
+    FsProbe 每次绑定新显示时间线时写两个计数器：
+    `fs.frame_token`(= Android AChoreographer preferred vsyncId，与 Perfetto
+    surface_frame_token 同源) 与 `fs.frame_token_for`(=它属于哪个 fs.frame)。
+    Unity FrameTimingManager 只有时间戳、没有可 JOIN 的 token。
+    优先读 A10 表层 `fs_frame_window.frame_token`（同口径）；无 warm session 时再走原始计数器
+    按写入顺序配成 dict[应用帧] = token —— 因此 token 的 present 延迟不会导致错位。
     """
+    if _has_session(trace):
+        try:
+            rows = query_csv(
+                trace,
+                """
+                SELECT reported_frame, frame_token
+                FROM fs_frame_window
+                WHERE frame_token IS NOT NULL
+                """,
+                tp=tp,
+            )
+        except TraceProcessorError:
+            rows = []
+        out: dict[int, int] = {}
+        for row in rows:
+            try:
+                reported = int(float(row["reported_frame"]))
+                token = int(float(row["frame_token"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if reported > 0 and token > 0:
+                out[reported] = token
+        if out:
+            return out
     try:
         rows = query_csv(
             trace,
@@ -875,7 +907,7 @@ def _fs_token_by_frame(trace: Path, *, tp: Path) -> dict[int, int]:
     except TraceProcessorError:
         return {}
     cur_token: int | None = None
-    out: dict[int, int] = {}
+    out = {}
     for row in rows:
         name = str(row.get("name") or "")
         try:
@@ -1938,7 +1970,7 @@ def ingest_session_dir(
                 f"逐帧记录已并入对齐后的渲染统计：{merged} 帧（frame_seq 与 simpleperf 帧窗口一致）"
             )
 
-    # B：应用帧 ↔ 显示帧（token 精确配对）。游戏用 FrameTimingManager 上报
+    # B：应用帧 ↔ 显示帧（token 精确配对）。游戏用 AChoreographer vsyncId 上报
     # (fs.frame -> token)，这里 JOIN 系统 FrameTimeline 表拿到显示侧 on_time/jank/present_type。
     display_frame_joined = 0
     display_jank_frames = 0
@@ -1994,7 +2026,7 @@ def ingest_session_dir(
     else:
         notes.append(
             "无 fs.frame_token：应用帧↔显示帧 token 关联不可用"
-            "（确认采集包开启 Frame Timing Stats 且 FrameTimingManager 有数据）"
+            "（确认 FS_PROBE 包含 libfsprobe token 上报，且设备 API≥33 有 AChoreographer vsyncId）"
         )
     clock_hit_rate = (
         _clock_hit_rate(
@@ -2008,9 +2040,10 @@ def ingest_session_dir(
             f"simpleperf∩sched 命中率={clock_hit_rate:.3f}（参考文档 A5：应 ≥0.99）"
         )
     snap_paths = find_csvs(root / "snapdragon")
-    gpu_read_bw = 0.0
-    gpu_busy_avg = 0.0
-    gpu_freq_min = 0.0
+    # A9：时间窗重叠聚合 → `*_during`（同期，不是同帧 token 归因）。
+    gpu_read_bw_during = 0.0
+    gpu_busy_avg_during = 0.0
+    gpu_freq_min_during = 0.0
     snap: dict[str, Any] = {}
     snap_sample_count = 0
     if snap_paths:
@@ -2034,20 +2067,20 @@ def ingest_session_dir(
         if snap.get("ok"):
             if snap_samples and end_ns > start_ns:
                 stats = aggregate_window(snap_samples, start_ns, end_ns)
-                gpu_read_bw = float(stats.get("gpu_read_bw_avg", 0.0))
-                gpu_busy_avg = float(stats.get("gpu_busy_avg", 0.0))
-                gpu_freq_min = float(stats.get("gpu_freq_min", 0.0))
+                gpu_read_bw_during = float(stats.get("gpu_read_bw_avg", 0.0))
+                gpu_busy_avg_during = float(stats.get("gpu_busy_avg", 0.0))
+                gpu_freq_min_during = float(stats.get("gpu_freq_min", 0.0))
             else:
-                gpu_read_bw = float(snap.get("gpu_read_bw", 0.0))
-                gpu_busy_avg = float(snap.get("gpu_busy_avg", 0.0))
-                gpu_freq_min = float(snap.get("gpu_freq_min", 0.0))
+                gpu_read_bw_during = float(snap.get("gpu_read_bw", 0.0))
+                gpu_busy_avg_during = float(snap.get("gpu_busy_avg", 0.0))
+                gpu_freq_min_during = float(snap.get("gpu_freq_min", 0.0))
             notes.append(
                 f"Snapdragon files={len(snap_paths)} time_base={snap.get('time_base')} unit={snap.get('time_unit')} "
                 f"rows={snap.get('n_rows')} samples={snap_sample_count} "
                 f"cols(busy={snap.get('busy_col')}, read={snap.get('read_col')}, "
                 f"write={snap.get('write_col')}, freq={snap.get('freq_col')})"
             )
-            if gpu_busy_avg <= 0 and gpu_read_bw <= 0:
+            if gpu_busy_avg_during <= 0 and gpu_read_bw_during <= 0:
                 notes.append(
                     "Snapdragon 已解析但 GPU Busy/读带宽均为 0：检查导出列名"
                     "（GPU Busy/Utilization、Read Bandwidth）与 snapdragon_time_unit / time_base"
@@ -2066,13 +2099,13 @@ def ingest_session_dir(
                 snap_sample_count = int(stream.get("samples") or 0)
                 # freq_min 会采到空闲下限（26MHz 这类），拿它判降频永远判不出来；
                 # 用 p5 作为「有效最低频率」，跨局才有可比性。
-                gpu_freq_min = float(stream.get("freq_p5") or stream.get("freq_min", 0.0))
-                gpu_busy_avg = float(stream.get("busy_pct", 0.0))
-                gpu_read_bw = float(stream.get("read_bw", 0.0))
+                gpu_freq_min_during = float(stream.get("freq_p5") or stream.get("freq_min", 0.0))
+                gpu_busy_avg_during = float(stream.get("busy_pct", 0.0))
+                gpu_read_bw_during = float(stream.get("read_bw", 0.0))
                 # Streamline CSV is capture-relative (t=0 = gatord start). Map it onto BOOTTIME
                 # with the gatord-start anchor (/proc/uptime; fallback: perfetto trace start), then
                 # aggregate over the frame window with the SAME time-weighted aggregate_window used
-                # by the Snapdragon path — consistent with the documented step-3 alignment method.
+                # by the Snapdragon path — A9 `*_during`（同期，非同帧 token 归因）.
                 try:
                     _gstart = float(str(meta.get("gpu_start_boottime_s", "") or 0).strip() or 0)
                 except (TypeError, ValueError):
@@ -2102,12 +2135,12 @@ def ingest_session_dir(
                         _agg = aggregate_window(_samples, start_ns, end_ns)
                         if _agg:
                             if "gpu_freq_min" in _agg:
-                                gpu_freq_min = _agg["gpu_freq_min"]
-                            gpu_busy_avg = _agg.get("gpu_busy_avg", gpu_busy_avg)
-                            gpu_read_bw = _agg.get("gpu_read_bw_avg", gpu_read_bw)
+                                gpu_freq_min_during = _agg["gpu_freq_min"]
+                            gpu_busy_avg_during = _agg.get("gpu_busy_avg", gpu_busy_avg_during)
+                            gpu_read_bw_during = _agg.get("gpu_read_bw_avg", gpu_read_bw_during)
                             notes.append(
                                 f"Streamline 时间列按 BOOTTIME 锚点 {_base_ns / 1e9:.3f}s 映射，"
-                                f"并用 aggregate_window 时间加权窗口化到帧区间"
+                                f"并用 aggregate_window 时间加权窗口化到帧区间（*_during）"
                             )
                 notes.append(
                     f"Streamline(Mali) {stream_path.name}: rows={stream.get('n_rows')} "
@@ -2116,11 +2149,11 @@ def ingest_session_dir(
                 notes.append(
                     "Streamline 频率已归一为 Hz（导出单位 "
                     f"{stream.get('freq_unit', 'raw')}），"
-                    f"freq_p5(有效最低)={gpu_freq_min:.0f} "
+                    f"freq_p5(有效最低)={gpu_freq_min_during:.0f} "
                     f"freq_avg={float(stream.get('freq_avg', 0.0)):.0f} "
                     f"freq_max={float(stream.get('freq_max', 0.0)):.0f}"
                 )
-                if not gpu_busy_avg:
+                if not gpu_busy_avg_during:
                     notes.append(
                         "Streamline 导出里没有 Utilization/Busy 列：GPU 侧用 active cycles + 频率 + "
                         "primitive/tile/bus 计数做证据，不做 Busy% 断言"
@@ -2236,14 +2269,14 @@ def ingest_session_dir(
     if gpu_freq_stats:
         gpu_freq_ratio = float(gpu_freq_stats.get("gpufreq_ratio", 1.0))
         gpu_freq_half = float(gpu_freq_stats.get("gpufreq_half_ratio", 1.0))
-    elif gpu_freq_min > 0:
+    elif gpu_freq_min_during > 0:
         # trace 无 gpufreq 时退化到 Streamline 的 freq_p5/freq_max（有效最低 vs 峰频）。
         _freq_max = float(snap.get("freq_max") or 0.0)
         if _freq_max > 0:
-            gpu_freq_ratio = max(0.0, min(1.0, gpu_freq_min / _freq_max))
+            gpu_freq_ratio = max(0.0, min(1.0, gpu_freq_min_during / _freq_max))
             notes.append(
                 f"GPU 频率(Streamline freq_p5/freq_max)："
-                f"{gpu_freq_min:.0f}/{_freq_max:.0f}={gpu_freq_ratio:.3f}"
+                f"{gpu_freq_min_during:.0f}/{_freq_max:.0f}={gpu_freq_ratio:.3f}"
             )
 
     # 温度锚点：collect_thermal.py 写 dumpsys/sysfs；有 boottime 时间序列时按帧窗口取峰值。
@@ -2266,12 +2299,12 @@ def ingest_session_dir(
     freq_drop = min(cpu_freq_ratio, cpu_freq_half, gpu_freq_ratio, gpu_freq_half)
     freq_dropped = freq_drop < FREQ_THROTTLE_RATIO
     trend_down = min(cpu_freq_half, gpu_freq_half) < FREQ_TREND_RATIO
-    under_load = gpu_busy_avg >= GPU_BUSY_LOAD_MIN or over_ratio >= OVER_BUDGET_LOAD_MIN
+    under_load = gpu_busy_avg_during >= GPU_BUSY_LOAD_MIN or over_ratio >= OVER_BUDGET_LOAD_MIN
     thermal_throttled = bool(freq_dropped and under_load)
     if thermal_throttled:
         notes.append(
             f"判定热/降频：频率占峰/趋势最低={freq_drop:.2f}（<{FREQ_THROTTLE_RATIO}）"
-            f"且仍重负载/掉帧（gpu_busy={gpu_busy_avg:.0f}% "
+            f"且仍重负载/掉帧（gpu_busy_during={gpu_busy_avg_during:.0f}% "
             f"over_budget={over_ratio:.0%}）"
             + ("；后半场频率下行（越打越卡）" if trend_down else "")
             + " → 先降温/重测对照，勿当代码回归硬解"
@@ -2329,9 +2362,9 @@ def ingest_session_dir(
         perf_top_diff=perf_top_diff,
         perf_frames=perf_frames,
         clock_hit_rate=clock_hit_rate,
-        gpu_read_bw=gpu_read_bw,
-        gpu_busy_avg=gpu_busy_avg,
-        gpu_freq_min=gpu_freq_min,
+        gpu_read_bw_during=gpu_read_bw_during,
+        gpu_busy_avg_during=gpu_busy_avg_during,
+        gpu_freq_min_during=gpu_freq_min_during,
         fs_dc_avg=fs_dc_avg,
         fs_batches_avg=fs_batches_avg,
         fs_tris_avg=fs_tris_avg,

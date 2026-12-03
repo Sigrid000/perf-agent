@@ -17,7 +17,7 @@ SUBSYSTEM_LIFT = 1.5  # physics/anim/ui/net vs baseline
 ALLOC_LIFT_KB = 64.0
 GPU_BUSY_MIN = 85.0  # Snapdragon GPU % Busy that means "GPU is the wall"
 GPU_BUSY_DELTA = 10.0  # how much Busy must climb vs baseline to count
-GPU_FREQ_THROTTLE = 0.90  # gpu_freq_min collapse ratio => throttle, not content
+GPU_FREQ_THROTTLE = 0.90  # gpu_freq_min_during collapse ratio => throttle, not content
 LONG_WAIT_MIN = 0.45  # 长帧内主线程等待占比：超过它算"长帧主要在等"
 LONG_WAIT_LIFT = 0.05  # 且要比基线高出这个量才算回归
 LONG_GPU_WAIT_MIN = 0.35  # 等待里被 GPU/呈现唤醒解释的部分
@@ -166,8 +166,9 @@ def route_branch(current: SessionMetrics, baseline: SessionMetrics) -> tuple[Bra
     # Snapdragon GPU % Busy: catches GPU-bound regressions that keep particle
     # counts flat (heavier shaders / higher resolution / overdraw).
     gpu_busy_up = (
-        current.gpu_busy_avg >= GPU_BUSY_MIN
-        and current.gpu_busy_avg >= baseline.gpu_busy_avg + GPU_BUSY_DELTA
+        current.gpu_busy_avg_during >= GPU_BUSY_MIN
+        and current.gpu_busy_avg_during
+        >= baseline.gpu_busy_avg_during + GPU_BUSY_DELTA
     )
     if particles_lift or setpass_lift or gpu_busy_up:
         return (
@@ -175,7 +176,8 @@ def route_branch(current: SessionMetrics, baseline: SessionMetrics) -> tuple[Bra
             f"FsProbe 渲染计数器相对基线升高 "
             f"(particles {baseline.particles:.0f}→{current.particles:.0f}, "
             f"setpass {baseline.setpass:.0f}→{current.setpass:.0f}, "
-            f"gpu_busy {baseline.gpu_busy_avg:.0f}%→{current.gpu_busy_avg:.0f}%) → GPU 分支",
+            f"gpu_busy_during {baseline.gpu_busy_avg_during:.0f}%→"
+            f"{current.gpu_busy_avg_during:.0f}%) → GPU 分支",
         )
 
     # 2b) Overdraw-class regression: draw call / batch doubling is the direct content signal,
@@ -375,7 +377,9 @@ def build_suspicious_ranges(
                     "shader_compile_ratio_cur": cur.shader_compile_ratio,
                     "memory_pressure_cur": cur.memory_pressure,
                     "cpu_freq_ratio_cur": cur.cpu_freq_ratio,
-                    "gpu_read_bw_delta": cur.gpu_read_bw - base.gpu_read_bw,
+                    "gpu_read_bw_during_delta": (
+                        cur.gpu_read_bw_during - base.gpu_read_bw_during
+                    ),
                     "setpass_delta": cur.setpass - base.setpass,
                     "particles_delta": cur.particles - base.particles,
                     "gc_ratio_delta": cur.perf_gc_share - base.perf_gc_share,

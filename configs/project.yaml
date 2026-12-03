@@ -1,21 +1,25 @@
 # Boss Room Android IL2CPP — perf-agent-mvp
+# Machine-specific paths: set env vars (see .env.example) or replace the
+# <PLACEHOLDER> values locally. Prefer not committing real drive letters.
 project_name: BossRoom
 package_name: "com.Unity.com.unity.multiplayer.samples.coop"
 
 artifacts:
-  apk_baseline: "D:/BossRoom/Builds/Android/BossRoom-Android.apk"
-  apk_new: "D:/BossRoom/Builds/Android/BossRoom-Android-new.apk"
-  symbols_zip: "D:/BossRoom/Builds/Android/BossRoom-Android-il2cpp-symbols.zip"
+  # Or set PERF_AGENT_BUILD_DIR / PERF_AGENT_APK_* / PERF_AGENT_SYMBOLS_ZIP
+  apk_baseline: "<PERF_AGENT_BUILD_DIR>/BossRoom-Android.apk"
+  apk_new: "<PERF_AGENT_BUILD_DIR>/BossRoom-Android-new.apk"
+  symbols_zip: "<PERF_AGENT_BUILD_DIR>/BossRoom-Android-il2cpp-symbols.zip"
 
 tools:
-  root: "D:/AndroidPerfTools"
-  adb: "D:/AndroidPerfTools/platform-tools/adb.exe"
-  simpleperf_android: "D:/AndroidPerfTools/simpleperf/bin/android/arm64/simpleperf"
-  simpleperf_win: "D:/AndroidPerfTools/simpleperf/bin/windows/x86_64/simpleperf.exe"
-  trace_processor: "D:/AndroidPerfTools/Perfetto/trace_processor_shell.exe"
+  # Or set PERF_AGENT_TOOLS_ROOT / PERF_AGENT_TRACE_PROCESSOR / ...
+  root: "<PERF_AGENT_TOOLS_ROOT>"
+  adb: "<PERF_AGENT_TOOLS_ROOT>/platform-tools/adb.exe"
+  simpleperf_android: "<PERF_AGENT_TOOLS_ROOT>/simpleperf/bin/android/arm64/simpleperf"
+  simpleperf_win: "<PERF_AGENT_TOOLS_ROOT>/simpleperf/bin/windows/x86_64/simpleperf.exe"
+  trace_processor: "<PERF_AGENT_TOOLS_ROOT>/Perfetto/trace_processor_shell.exe"
   perfetto_config: "configs/bossroom_capture.cfg"
-  snapdragon_exe: "D:/AndroidPerfTools/Snapdragon Profiler/SnapdragonProfiler.exe"
-  snapdragon_launch: "D:/AndroidPerfTools/launch-sdp-CLEAN.ps1"
+  snapdragon_exe: "<PERF_AGENT_TOOLS_ROOT>/Snapdragon Profiler/SnapdragonProfiler.exe"
+  snapdragon_launch: "<PERF_AGENT_TOOLS_ROOT>/launch-sdp-CLEAN.ps1"
   perfetto_ui: "https://ui.perfetto.dev"
 
 frame_budget:
@@ -28,7 +32,7 @@ quality:
   require_unity_thread: true
   clock_sync_hit_rate_min: 0.99
 
-# A7 校准：LateUpdate 渲染统计（fs.dc/fs.setpass/fs.particles）相对逻辑帧的偏移。
+# LateUpdate 渲染统计（fs.dc/fs.setpass/fs.particles）相对逻辑帧的偏移。
 # 用 FsDcCalibration 探针跑一次采集，再用 `python -m perf_agent.ingest.fs_calibrate`
 # 从 trace 测出真实值，回填到 frame_stat_offset_frames。Probe 端也应同步到 fsprobe.cfg。
 fs_probe:
@@ -42,4 +46,4 @@ fs_probe:
 
 paths:
   sessions: "data/sessions"
-  captures: "D:/AndroidPerfTools/frame-drop-agent/data/sessions"
+  captures: "data/sessions"

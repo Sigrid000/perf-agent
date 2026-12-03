@@ -41,6 +41,8 @@ FS_VIEW_DDL: dict[str, str] = {
         WHERE ct.name LIKE 'fs.%'
     """,
     # 逻辑帧窗口：第 N 次 fs.frame → 下一次 fs.frame，左闭右开（A9）。
+    # frame_token：FsProbe 上报的显示侧 token（fs.frame_token ↔ fs.frame_token_for），
+    # 用于「第 N 帧」精确关联；时间窗重叠指标另走 `*_during`，不能靠 token 冒充同帧。
     "fs_frame_window": """
         CREATE VIEW IF NOT EXISTS fs_frame_window AS
         WITH f AS (
@@ -48,12 +50,32 @@ FS_VIEW_DDL: dict[str, str] = {
           FROM counter c
           JOIN counter_track ct ON c.track_id = ct.id
           WHERE ct.name = 'fs.frame'
+        ),
+        token_events AS (
+          SELECT c.ts AS ts,
+                 ct.name AS name,
+                 CAST(c.value AS INT) AS value,
+                 LAG(ct.name) OVER (ORDER BY c.ts) AS prev_name,
+                 LAG(CAST(c.value AS INT)) OVER (ORDER BY c.ts) AS prev_value
+          FROM counter c
+          JOIN counter_track ct ON c.track_id = ct.id
+          WHERE ct.name IN ('fs.frame_token', 'fs.frame_token_for')
+        ),
+        token_by_reported AS (
+          SELECT value AS reported_frame, prev_value AS frame_token
+          FROM token_events
+          WHERE name = 'fs.frame_token_for'
+            AND prev_name = 'fs.frame_token'
+            AND value > 0
+            AND prev_value IS NOT NULL
         )
-        SELECT ROW_NUMBER() OVER (ORDER BY ts) AS frame_seq,
-               ts AS ts_ns,
-               LEAD(ts) OVER (ORDER BY ts) - ts AS dur_ns,
-               reported_frame
+        SELECT ROW_NUMBER() OVER (ORDER BY f.ts) AS frame_seq,
+               f.ts AS ts_ns,
+               LEAD(f.ts) OVER (ORDER BY f.ts) - f.ts AS dur_ns,
+               f.reported_frame,
+               t.frame_token AS frame_token
         FROM f
+        LEFT JOIN token_by_reported t ON t.reported_frame = f.reported_frame
     """,
     # 每帧时长（ms），已剔除末尾无后继帧的行；Agent 在此基础上算 P95 / 超预算占比。
     "fs_frame_stats": """
@@ -102,7 +124,8 @@ FS_VIEW_DDL: dict[str, str] = {
         WHERE name IN ({_ENGINE_IN})
     """,
     # GPU 侧计数器（频率 / 显存 / 帧完成等）：原始采样长表。
-    # 读带宽（gpu_read_bw）来自 Snapdragon 外部分析，不在 trace counter 内，需在摘要层并在。
+    # 读带宽（摘要层 gpu_read_bw_during）来自 Snapdragon 外部分析，不在 trace counter 内；
+    # 只能做时间窗同期聚合，不能当「这一帧」的 token 归因值。
     "fs_gpu": """
         CREATE VIEW IF NOT EXISTS fs_gpu AS
         SELECT c.ts AS ts_ns, ct.name AS name, c.value AS value

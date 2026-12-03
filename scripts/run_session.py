@@ -78,7 +78,8 @@ def main() -> int:
             f"gpu_wait={agg.long_frame_wait_gpu_ratio:.1%} "
             f"(present_marker={agg.long_frame_wait_present_ratio:.1%}) "
             f"dc={agg.dc_avg:.0f} particles={agg.particles:.0f} setpass={agg.setpass:.0f} "
-            f"gpu_busy={agg.gpu_busy_avg:.1f} gpu_freq_min={agg.gpu_freq_min:.0f}"
+            f"gpu_busy_during={agg.gpu_busy_avg_during:.1f} "
+            f"gpu_freq_min_during={agg.gpu_freq_min_during:.0f}"
         )
     for fn in shell.function_diffs:
         print(

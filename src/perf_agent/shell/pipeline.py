@@ -25,7 +25,12 @@ class ShellResult:
 def run_shell(sessions: list[SessionMetrics], *, frame_budget_ms: float = 10.83) -> ShellResult:
     """
     Deterministic shell (doc steps 1–5):
-    receive → usability → (align/symbols skipped in MVP) → baseline compare → triage.
+    receive → usability → baseline compare → triage.
+
+    时间对齐 / 符号还原不在外壳里做：ingest（``ingest_session_dir``）入库前已经完成
+    BOOTTIME 对齐、simpleperf 符号化与 MethodMap 映射，外壳只吃 ``SessionMetrics``。
+    定点验证也不在外壳强制：结论前由内核 ``run_kernel`` 在 draw_conclusion 时自动跑
+    ``spot_check_other_sessions``（不依赖规划器/模型记得调）。
     """
     notes: list[str] = []
     # 把项目帧预算回填到每局，保证 ingest 与 fixture 两条路径口径一致，

@@ -63,8 +63,8 @@ def test_attach_streamline_populates_metrics(tmp_path: Path):
     assert metrics.gpu_source == "streamline"
     assert metrics.mali_utilization == pytest.approx(88.0)
     assert metrics.mali_fragments == pytest.approx(150000.0)
-    assert metrics.gpu_busy_avg == pytest.approx(88.0)
-    assert metrics.gpu_read_bw == pytest.approx(870.0)
+    assert metrics.gpu_busy_avg_during == pytest.approx(88.0)
+    assert metrics.gpu_read_bw_during == pytest.approx(870.0)
     assert any("Mali/Streamline" in n for n in notes)
 
 

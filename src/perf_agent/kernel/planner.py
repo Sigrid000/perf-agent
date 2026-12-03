@@ -143,7 +143,7 @@ class RulePlanner:
                     ),
                     FactItem_pending(
                         "特效导致带宽/粒子升高",
-                        "应看到 gpu_read_bw/setpass/particles 高于基线",
+                        "应看到 gpu_read_bw_during/setpass/particles 高于基线",
                     ),
                 ]
             )
@@ -167,7 +167,7 @@ class RulePlanner:
                 kind="tool",
                 tool="compare_gpu_stats",
                 hypothesis="特效导致 GPU 带宽/SetPass/粒子升高",
-                expected_evidence="gpu_read_bw/setpass/particles 高于基线",
+                expected_evidence="gpu_read_bw_during/setpass/particles 高于基线",
             )
         if self._phase == 3:
             self._phase = 4
@@ -191,8 +191,8 @@ class RulePlanner:
         need = ["ev_1", "ev_2", "ev_3", "ev_4"]
         if not all(e in evidence_ids for e in need):
             return PlanStep(kind="ask_human", conclusion_text="证据不齐")
-        bw_seen = _numbers_seen(evidence, ("gpu_read_bw", "base_gpu_read_bw"))
-        busy_seen = _numbers_seen(evidence, ("gpu_busy", "base_gpu_busy"))
+        bw_seen = _numbers_seen(evidence, ("gpu_read_bw_during", "base_gpu_read_bw_during"))
+        busy_seen = _numbers_seen(evidence, ("gpu_busy_avg_during", "base_gpu_busy_avg_during"))
         dc_seen = _numbers_seen(evidence, ("dc", "base_dc"))
         if dc_seen:
             gpu_what = "DrawCall/批次显著高于基线（多批次 + 填充压力）"

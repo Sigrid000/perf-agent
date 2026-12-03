@@ -73,9 +73,11 @@ class SessionMetrics:
     memory_pressure: float = 0.0  # 0..1
     cpu_freq_ratio: float = 1.0  # vs max; <0.85 suggests throttle
     present_idle_ratio: float = 0.0  # WaitForTargetFPS / pacing wait (GPU not busy)
-    gpu_read_bw: float = 0.0
-    gpu_busy_avg: float = 0.0
-    gpu_freq_min: float = 0.0
+    # A9：仅按时间窗重叠（aggregate_window）得到的 GPU 指标 → `_during` 后缀。
+    # 同期 ≠ 同一帧：这些值不能当成「第 N 帧的渲染工作量」；按帧归因要走 token / fs.frame。
+    gpu_read_bw_during: float = 0.0
+    gpu_busy_avg_during: float = 0.0
+    gpu_freq_min_during: float = 0.0
     fs_dc_avg: float = 0.0
     fs_batches_avg: float = 0.0
     fs_tris_avg: float = 0.0
@@ -90,7 +92,7 @@ class SessionMetrics:
     fs_setpass_over_budget: float = 0.0  # 超预算帧上的平均 SetPass
     fs_particles_over_budget: float = 0.0  # 超预算帧上的平均粒子数
     fs_aligned_frames: int = 0  # 成功按帧对齐上渲染统计的帧数
-    # B：应用帧 ↔ 显示帧 token 精确配对（游戏用 FrameTimingManager 上报 token，JOIN 系统表）。
+    # B：应用帧 ↔ 显示帧 token 精确配对（游戏用 AChoreographer vsyncId 上报，JOIN 系统表）。
     display_frame_joined: int = 0  # 成功用 token JOIN 到显示帧的应用帧数
     display_jank_frames: int = 0  # 其中显示侧 jank 的帧数
     display_jank_ratio: float = 0.0
@@ -258,10 +260,10 @@ def to_session_summary(s: SessionMetrics) -> dict[str, Any]:
         "perf_gc_share": float(s.perf_gc_share),
         "perf_symbol_coverage": float(s.perf_symbol_coverage),
         "perf_script_ms": float(s.perf_script_ms),
-        # ---- GPU 指标（float）----
-        "gpu_read_bw": float(s.gpu_read_bw),
-        "gpu_busy_avg": float(s.gpu_busy_avg),
-        "gpu_freq_min": float(s.gpu_freq_min),
+        # ---- GPU 指标（float；`_during` = 时间窗重叠同期值，非同帧归因）----
+        "gpu_read_bw_during": float(s.gpu_read_bw_during),
+        "gpu_busy_avg_during": float(s.gpu_busy_avg_during),
+        "gpu_freq_min_during": float(s.gpu_freq_min_during),
         "gpu_shader_active": float(s.gpu_shader_active),
         "gpu_shader_ratio": float(s.gpu_shader_ratio),
         # ---- 热/频率/内存（float / bool / 字符串）----

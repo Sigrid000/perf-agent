@@ -6,9 +6,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from perf_agent.kernel.loop import _apply_llm_facts, _validate_conclusion  # noqa: E402
+from perf_agent.kernel.loop import (  # noqa: E402
+    _apply_llm_facts,
+    _spot_check_blocks_conclusion,
+    _validate_conclusion,
+    run_kernel,
+)
 from perf_agent.kernel.planner import PlanStep  # noqa: E402
-from perf_agent.models import Branch, Evidence, FactBoard  # noqa: E402
+from perf_agent.models import Branch, Evidence, FactBoard, SessionMetrics, SuspiciousRange  # noqa: E402
 
 
 class _FakeToolkit:
@@ -29,10 +34,10 @@ def _gpu_stats_ev(eid: str = "ev_3") -> Evidence:
             "particles": 2149.0,
             "base_setpass": 60.0,
             "setpass": 69.0,
-            "base_gpu_read_bw": 33791.6,
-            "gpu_read_bw": 35095.5,
-            "base_gpu_busy": 0.0,
-            "gpu_busy": 0.0,
+            "base_gpu_read_bw_during": 33791.6,
+            "gpu_read_bw_during": 35095.5,
+            "base_gpu_busy_avg_during": 0.0,
+            "gpu_busy_avg_during": 0.0,
         },
     )
 
@@ -155,3 +160,79 @@ def test_apply_llm_facts_drops_zero_evidence_confirm_and_exclude():
     assert board.confirmed[0].evidence_ids == ["ev_1"]
     assert board.excluded == []
     assert [f.text for f in board.pending] == ["允许无证据的假设"]
+
+
+def test_spot_check_skip_does_not_block():
+    skipped = _ev(
+        "ev_9",
+        "spot_check_other_sessions",
+        {"spot_consistent": 1.0, "spot_skipped": 1.0},
+    )
+    blocked, _ = _spot_check_blocks_conclusion([skipped])
+    assert blocked is False
+
+
+def test_spot_check_inconsistent_blocks():
+    bad = _ev(
+        "ev_9",
+        "spot_check_other_sessions",
+        {"spot_consistent": 0.0, "spot_skipped": 0.0, "m_session2": 0.1},
+    )
+    blocked, reason = _spot_check_blocks_conclusion([bad])
+    assert blocked is True
+    assert "定点验证" in reason
+
+
+def test_run_kernel_forces_spot_check_even_on_cpu_branch():
+    """CPU 规则规划器原先不调定点验证；结论前应由代码强制补跑。"""
+    base = SessionMetrics(
+        device="mid",
+        version="baseline",
+        session_id="baseline1",
+        scene_segment="boss_ult",
+        wait_commands_ratio=0.05,
+        wait_present_ratio=0.10,
+        perf_measured=True,
+        perf_script_ms=2.0,
+        perf_gc_share=0.03,
+    )
+    cur = SessionMetrics(
+        device="mid",
+        version="current",
+        session_id="session1",
+        scene_segment="boss_ult",
+        over_budget_ratio=0.40,
+        wait_commands_ratio=0.55,
+        wait_present_ratio=0.10,
+        perf_measured=True,
+        perf_script_ms=9.0,
+        perf_gc_share=0.18,
+        physics_ms=2.0,
+    )
+    # 另两局同向，强制定点应通过。
+    peer = SessionMetrics(
+        device="mid",
+        version="current",
+        session_id="session2",
+        scene_segment="boss_ult",
+        usable=True,
+        wait_commands_ratio=0.48,
+    )
+    target = SuspiciousRange(
+        device="mid",
+        scene_segment="boss_ult",
+        pair_id="baseline1_vs_session1",
+        baseline_session="baseline1",
+        current_session="session1",
+        consistent_across_sessions=True,
+        thermal_note="无",
+        data_usable=True,
+        triage_hint="cpu",
+        branch=Branch.CPU,
+    )
+    result = run_kernel([base, cur, peer], target)
+    spot = [e for e in result.evidence if e.query == "spot_check_other_sessions"]
+    assert spot, "结论前应强制落一条定点验证证据"
+    assert float(spot[-1].numbers.get("spot_skipped", 1)) < 1.0
+    assert float(spot[-1].numbers.get("spot_consistent", 0)) >= 1.0
+    assert result.status == "concluded"
