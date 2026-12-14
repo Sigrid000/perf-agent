@@ -136,6 +136,13 @@ def _fmt(value: float | str) -> str:
     return str(value)
 
 
+def _busy_assertable_from_ev(ev: Evidence) -> bool:
+    if float(ev.numbers.get("gpu_busy_assertable", 1.0) or 0.0) < 1.0:
+        return False
+    missing = str(ev.numbers.get("gpu_fill_missing") or "").lower()
+    return "utilization" not in missing
+
+
 def _render_evidence_numbers(evidence: list[Evidence]) -> list[str]:
     """Render metrics by query semantics so report never binds to ev_1/ev_2/..."""
     lines: list[str] = []
@@ -146,6 +153,20 @@ def _render_evidence_numbers(evidence: list[Evidence]) -> list[str]:
         for label, base_key, cur_key in metrics:
             if base_key not in ev.numbers and cur_key not in ev.numbers:
                 continue
+            # 缺 utilization 时 Busy 估算不当主证据，跳过该行。
+            if cur_key == "gpu_busy_avg_during" and not _busy_assertable_from_ev(ev):
+                lines.append(
+                    f"- GPU Busy(同期): 不可判（缺 utilization，估算勿作主证）（`{ev.evidence_id}`）"
+                )
+                continue
+            # 唤醒源缺失时，等 GPU 占比=0 不可当排除。
+            if cur_key == "long_frame_wait_gpu_ratio":
+                known = float(ev.numbers.get("long_frame_wait_gpu_known", 1.0) or 0.0) >= 1.0
+                if not known:
+                    lines.append(
+                        f"- 长帧内等 GPU/呈现占比: 不可判（阻塞函数/唤醒源缺失）（`{ev.evidence_id}`）"
+                    )
+                    continue
             parts = []
             if base_key in ev.numbers:
                 parts.append(_fmt(ev.numbers[base_key]))
@@ -177,12 +198,18 @@ def _render_header(shell: ShellResult) -> list[str]:
         )
         lines.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
         for a in shell.aggregates:
+            busy_cell = (
+                f"{a.gpu_busy_avg_during:.0f}%"
+                if getattr(a, "gpu_busy_assertable", True)
+                else "不可判"
+            )
+            gpu_wait_cell = f"{a.long_frame_wait_gpu_ratio:.1%}"
             lines.append(
                 f"| {a.scene_segment} | {a.scene_key or '-'} | {a.version} | {a.n} | {a.p95_frame_ms:.2f} | "
                 f"{a.over_budget_ratio:.1%} | {a.long_frames_avg:.0f} | "
-                f"{a.long_frame_wait_ratio:.1%} | {a.long_frame_wait_gpu_ratio:.1%} | "
+                f"{a.long_frame_wait_ratio:.1%} | {gpu_wait_cell} | "
                 f"{a.dc_avg:.0f} | "
-                f"{a.particles:.0f}p/{a.setpass:.0f}sp | {a.gpu_busy_avg_during:.0f}% | "
+                f"{a.particles:.0f}p/{a.setpass:.0f}sp | {busy_cell} | "
                 f"{a.gpu_freq_min_during:.0f} |"
             )
 

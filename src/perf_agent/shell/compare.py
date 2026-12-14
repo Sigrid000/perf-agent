@@ -30,12 +30,23 @@ class SegmentAgg:
     long_frames_avg: float = 0.0
     dc_avg: float = 0.0
     perf_measured_ratio: float = 0.0
+    # False：组内有局缺 utilization，聚合表 Busy 列写「不可判」而非估算值。
+    gpu_busy_assertable: bool = True
     # A8：段身份键（段名#出现次序）。多局不一致时写 mixed，提示这一段不可直接对。
     scene_key: str = ""
 
 
 def _avg(xs: list[float]) -> float:
     return sum(xs) / len(xs) if xs else 0.0
+
+
+def _busy_assertable(s: SessionMetrics) -> bool:
+    missing = {
+        m.strip().lower()
+        for m in str(s.gpu_fill_missing or "").split(",")
+        if m.strip()
+    }
+    return "utilization" not in missing
 
 
 def aggregate_usable(sessions: list[SessionMetrics]) -> list[SegmentAgg]:
@@ -79,6 +90,7 @@ def aggregate_usable(sessions: list[SessionMetrics]) -> list[SegmentAgg]:
                 perf_measured_ratio=_avg(
                     [1.0 if g.perf_measured else 0.0 for g in group]
                 ),
+                gpu_busy_assertable=all(_busy_assertable(g) for g in group),
                 scene_key=_common_scene_key(group),
             )
         )

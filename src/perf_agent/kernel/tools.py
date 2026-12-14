@@ -156,6 +156,12 @@ class ReadOnlyToolkit:
         「被锁/被抢占」，在没有 Gfx.WaitForPresent marker 的 release 包里也能判。
         """
         b, c = self._pair()
+        gpu_known = bool(b.long_frame_wait_gpu_known and c.long_frame_wait_gpu_known)
+        gpu_part = (
+            f"其中等 GPU/呈现 {b.long_frame_wait_gpu_ratio:.2f}→{c.long_frame_wait_gpu_ratio:.2f}"
+            if gpu_known
+            else "等 GPU/呈现唤醒=不可判（阻塞函数/唤醒源缺失）"
+        )
         return self._log(
             "compare_long_frame_wait",
             c.session_id,
@@ -163,8 +169,8 @@ class ReadOnlyToolkit:
                 f"长帧({b.long_frame_count}→{c.long_frame_count} 帧, 门限 "
                 f"{b.long_frame_threshold_ms:.1f}→{c.long_frame_threshold_ms:.1f}ms) 主线程等待 "
                 f"{b.long_frame_wait_ratio:.2f}→{c.long_frame_wait_ratio:.2f}; "
-                f"其中等 GPU/呈现 {b.long_frame_wait_gpu_ratio:.2f}→{c.long_frame_wait_gpu_ratio:.2f}; "
-                f"WaitForPresent marker {b.long_frame_wait_present_ratio:.2f}"
+                f"{gpu_part}; "
+                f"呈现链路覆盖 {b.long_frame_wait_present_ratio:.2f}"
                 f"→{c.long_frame_wait_present_ratio:.2f}"
             ),
             {
@@ -172,6 +178,7 @@ class ReadOnlyToolkit:
                 "long_frame_wait_ratio": c.long_frame_wait_ratio,
                 "base_long_frame_wait_gpu_ratio": b.long_frame_wait_gpu_ratio,
                 "long_frame_wait_gpu_ratio": c.long_frame_wait_gpu_ratio,
+                "long_frame_wait_gpu_known": 1.0 if gpu_known else 0.0,
                 "base_long_frame_wait_present_ratio": b.long_frame_wait_present_ratio,
                 "long_frame_wait_present_ratio": c.long_frame_wait_present_ratio,
                 "base_long_frame_count": float(b.long_frame_count),
@@ -284,11 +291,20 @@ class ReadOnlyToolkit:
 
     def compare_gpu_stats(self) -> Evidence:
         b, c = self._pair()
+        missing = str(c.gpu_fill_missing or b.gpu_fill_missing or "")
+        busy_ok = "utilization" not in {
+            m.strip().lower() for m in missing.split(",") if m.strip()
+        }
+        busy_part = (
+            f"busy_during {b.gpu_busy_avg_during:.1f}→{c.gpu_busy_avg_during:.1f}; "
+            if busy_ok
+            else "busy=不可判(缺 utilization，估算勿作主证); "
+        )
         return self._log(
             "compare_gpu_stats",
             c.session_id,
             f"GPU bw_during {b.gpu_read_bw_during:.1f}→{c.gpu_read_bw_during:.1f}; "
-            f"busy_during {b.gpu_busy_avg_during:.1f}→{c.gpu_busy_avg_during:.1f}; "
+            f"{busy_part}"
             f"shader_core {b.gpu_shader_active:.0f}→{c.gpu_shader_active:.0f}"
             f"(ratio {b.gpu_shader_ratio:.1f}→{c.gpu_shader_ratio:.1f}，翻高≈过度绘制/着色变重); "
             f"setpass {b.setpass:.0f}→{c.setpass:.0f}; particles {b.particles:.0f}→{c.particles:.0f}"
@@ -298,6 +314,7 @@ class ReadOnlyToolkit:
                 "gpu_read_bw_during": c.gpu_read_bw_during,
                 "base_gpu_busy_avg_during": b.gpu_busy_avg_during,
                 "gpu_busy_avg_during": c.gpu_busy_avg_during,
+                "gpu_busy_assertable": 1.0 if busy_ok else 0.0,
                 "base_gpu_shader_active": b.gpu_shader_active,
                 "gpu_shader_active": c.gpu_shader_active,
                 "base_gpu_shader_ratio": b.gpu_shader_ratio,

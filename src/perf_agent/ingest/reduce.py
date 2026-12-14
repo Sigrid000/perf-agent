@@ -2515,6 +2515,7 @@ def ingest_session_dir(
         long_frame_wait_ratio=long_wait_ratio,
         long_frame_wait_present_ratio=long_wait_present,
         long_frame_wait_gpu_ratio=long_wait_gpu,
+        long_frame_wait_gpu_known=long_wait_gpu_known,
         long_frame_present_normal_ratio=present_normal,
         frame_budget_ms=budget_ms,
         frame_count=len(frames),

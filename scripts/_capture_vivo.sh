@@ -11,7 +11,8 @@ rm -rf "$OUT"
 rm -f "$TRACE"
 # perfetto runs in a SELinux domain that cannot write /data/local/tmp: config goes via stdin,
 # output must stay under /data/misc/perfetto-traces.
-COUNTERS='ARM_Mali-G1_GPU_ACTIVE,ARM_Mali-G1_SHADER_CORE_ACTIVE,ARM_Mali-G1_FRAG_ACTIVE,ARM_Mali-G1_TILER_ACTIVE,ARM_Mali-G1_L2_EXT_READ,ARM_Mali-G1_L2_EXT_WRITE,ARM_Mali-G1_FRAG_PRIMITIVES_OUT,ARM_Mali-G1_FRAG_PTILES,ARM_Mali-clock-0'
+# Mali-G1 无硬件 Utilization 计数器；补 EXEC_CORE_ACTIVE + fragment 系列做 Busy 估算与 overdraw。
+COUNTERS='ARM_Mali-G1_GPU_ACTIVE,ARM_Mali-G1_EXEC_CORE_ACTIVE,ARM_Mali-G1_SHADER_CORE_ACTIVE,ARM_Mali-G1_FRAG_ACTIVE,ARM_Mali-G1_FRAG_SHADER_THREADS,ARM_Mali-G1_FRAG_WARPS,ARM_Mali-G1_FRAG_QUADS_RAST,ARM_Mali-G1_FRAG_PARTIAL_QUADS_RAST,ARM_Mali-G1_TILER_ACTIVE,ARM_Mali-G1_L2_EXT_READ,ARM_Mali-G1_L2_EXT_WRITE,ARM_Mali-G1_FRAG_PRIMITIVES_OUT,ARM_Mali-G1_FRAG_PTILES,ARM_Mali-clock-0'
 /data/local/tmp/gatord --output "$OUT" -t "$DUR" -L -C "$COUNTERS" -A /system/bin/sleep "$DUR" >"/data/local/tmp/gpuout_${SESSION}.log" 2>&1 &
 GATOR=$!
 sleep 1

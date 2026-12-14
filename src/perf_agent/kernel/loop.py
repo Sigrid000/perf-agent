@@ -36,7 +36,16 @@ def _gpu_stats_supported(ev) -> tuple[bool, str]:
     base_sp = _num(ev, "base_setpass"); cur_sp = _num(ev, "setpass")
     base_dc = _num(ev, "base_dc"); cur_dc = _num(ev, "dc")
     bw_up = (base_bw > 0 or cur_bw > 0) and cur_bw > base_bw * 1.2
-    busy_up = (base_busy > 0 or cur_busy > 0) and cur_busy >= 85 and cur_busy >= base_busy + 10
+    # 缺 utilization 时 busy 只是估算，不能当主信号。
+    busy_ok = _num(ev, "gpu_busy_assertable", 1.0) >= 1.0
+    if "utilization" in str(ev.numbers.get("gpu_fill_missing") or "").lower():
+        busy_ok = False
+    busy_up = (
+        busy_ok
+        and (base_busy > 0 or cur_busy > 0)
+        and cur_busy >= 85
+        and cur_busy >= base_busy + 10
+    )
     p_up = cur_p >= max(base_p * 1.5, base_p + 500)
     sp_up = cur_sp >= max(base_sp * 1.5, base_sp + 50)
     dc_up = base_dc > 0 and cur_dc >= max(base_dc * 1.5, base_dc + 100)
@@ -309,6 +318,27 @@ def _checkpoint_path(checkpoint_dir: Path, round_i: int) -> Path:
     return checkpoint_dir / f"round_{round_i:03d}.json"
 
 
+def _fact_to_ckpt(f: FactItem) -> dict[str, Any]:
+    return {
+        "text": f.text,
+        "evidence_ids": list(f.evidence_ids or []),
+        "expected_if_true": f.expected_if_true,
+    }
+
+
+def _fact_from_ckpt(raw: Any) -> FactItem:
+    # 兼容旧 checkpoint：board 项曾是纯字符串。
+    if isinstance(raw, str):
+        return FactItem(text=raw)
+    if isinstance(raw, dict):
+        return FactItem(
+            text=str(raw.get("text", "")),
+            evidence_ids=[str(x) for x in (raw.get("evidence_ids") or [])],
+            expected_if_true=raw.get("expected_if_true"),
+        )
+    return FactItem(text=str(raw))
+
+
 def _save_checkpoint(
     checkpoint_dir: Path,
     round_i: int,
@@ -316,15 +346,21 @@ def _save_checkpoint(
     evidence: list[Evidence],
     phase: int,
     suspicious: SuspiciousRange,
+    *,
+    status: str = "running",
+    message: str = "",
+    chain: CausalChain | None = None,
 ) -> None:
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
-    payload = {
+    payload: dict[str, Any] = {
         "round": round_i,
         "phase": phase,
+        "status": status,
+        "message": message,
         "board": {
-            "confirmed": [f.text for f in board.confirmed],
-            "excluded": [f.text for f in board.excluded],
-            "pending": [f.text for f in board.pending],
+            "confirmed": [_fact_to_ckpt(f) for f in board.confirmed],
+            "excluded": [_fact_to_ckpt(f) for f in board.excluded],
+            "pending": [_fact_to_ckpt(f) for f in board.pending],
         },
         "evidence": [
             {
@@ -345,6 +381,11 @@ def _save_checkpoint(
             "current_session": suspicious.current_session,
         },
     }
+    if chain is not None:
+        payload["chain"] = {
+            "conclusion": chain.conclusion,
+            "hops": [{"label": h.label, "evidence_id": h.evidence_id} for h in chain.hops],
+        }
     path = _checkpoint_path(checkpoint_dir, round_i)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -361,10 +402,22 @@ def _load_latest_checkpoint(checkpoint_dir: Path) -> Optional[dict[str, Any]]:
 def _restore_board(payload: dict[str, Any]) -> FactBoard:
     board = FactBoard()
     b = payload.get("board", {})
-    board.confirmed = [FactItem(text=t) for t in b.get("confirmed", [])]
-    board.excluded = [FactItem(text=t) for t in b.get("excluded", [])]
-    board.pending = [FactItem(text=t) for t in b.get("pending", [])]
+    board.confirmed = [_fact_from_ckpt(t) for t in b.get("confirmed", [])]
+    board.excluded = [_fact_from_ckpt(t) for t in b.get("excluded", [])]
+    board.pending = [_fact_from_ckpt(t) for t in b.get("pending", [])]
     return board
+
+
+def _restore_chain(payload: dict[str, Any]) -> CausalChain | None:
+    raw = payload.get("chain")
+    if not isinstance(raw, dict):
+        return None
+    hops = [
+        CausalHop(label=str(h.get("label", "")), evidence_id=str(h.get("evidence_id", "")))
+        for h in (raw.get("hops") or [])
+        if isinstance(h, dict)
+    ]
+    return CausalChain(hops=hops, conclusion=str(raw.get("conclusion") or ""))
 
 
 def _restore_evidence(payload: dict[str, Any]) -> list[Evidence]:
@@ -411,12 +464,29 @@ def run_kernel(
     if ckpt_dir is not None:
         latest = _load_latest_checkpoint(ckpt_dir)
         if latest is not None:
-            start_round = int(latest.get("round", 1)) + 1
             board = _restore_board(latest)
             restored_evidence = _restore_evidence(latest)
             toolkit.evidence = restored_evidence
             if hasattr(planner, "_phase"):
                 planner._phase = int(latest.get("phase", 1))
+            terminal = str(latest.get("status") or "")
+            # 已结束的方向禁止再 resume 空转（曾把 concluded 续成 unfinished）。
+            if terminal in {"concluded", "handoff", "unfinished"}:
+                if runlog is not None:
+                    runlog.event(
+                        "checkpoint_reuse_terminal",
+                        round=int(latest.get("round", 0)),
+                        status=terminal,
+                    )
+                return KernelResult(
+                    status=terminal,  # type: ignore[arg-type]
+                    fact_board=board,
+                    evidence=toolkit.evidence,
+                    chain=_restore_chain(latest),
+                    message=str(latest.get("message") or terminal),
+                    rounds=int(latest.get("round", 0)),
+                )
+            start_round = int(latest.get("round", 1)) + 1
             if runlog is not None:
                 runlog.event("checkpoint_resumed", round=start_round - 1)
             prev = FactBoard(
@@ -431,16 +501,18 @@ def run_kernel(
             runlog.plan(step.kind, step.tool, round=round_i)
 
         if step.kind == "ask_human":
+            msg = step.conclusion_text or "需要人工"
             if ckpt_dir is not None:
                 _save_checkpoint(
                     ckpt_dir, round_i, board, toolkit.evidence,
                     getattr(planner, "_phase", 0), suspicious,
+                    status="handoff", message=msg,
                 )
             return KernelResult(
                 status="handoff",
                 fact_board=board,
                 evidence=toolkit.evidence,
-                message=step.conclusion_text or "需要人工",
+                message=msg,
                 rounds=round_i,
             )
 
@@ -465,16 +537,18 @@ def run_kernel(
                         expected_if_true="补充可支撑该结论的证据（WaitForPresent / GPU Busy / simpleperf 栈等）",
                     )
                 )
+                msg = f"未下结论：{reason}"
                 if ckpt_dir is not None:
                     _save_checkpoint(
                         ckpt_dir, round_i, board, toolkit.evidence,
                         getattr(planner, "_phase", 0), suspicious,
+                        status="handoff", message=msg,
                     )
                 return KernelResult(
                     status="handoff",
                     fact_board=board,
                     evidence=toolkit.evidence,
-                    message=f"未下结论：{reason}",
+                    message=msg,
                     rounds=round_i,
                 )
 
@@ -501,11 +575,18 @@ def run_kernel(
                     )
                 # 规则规划器往往会立刻再下结论；两轮定点不过就交人，避免空转。
                 if stagnant >= 2:
+                    msg = f"未下结论：{spot_reason}"
+                    if ckpt_dir is not None:
+                        _save_checkpoint(
+                            ckpt_dir, round_i, board, toolkit.evidence,
+                            getattr(planner, "_phase", 0), suspicious,
+                            status="handoff", message=msg,
+                        )
                     return KernelResult(
                         status="handoff",
                         fact_board=board,
                         evidence=toolkit.evidence,
-                        message=f"未下结论：{spot_reason}",
+                        message=msg,
                         rounds=round_i,
                     )
                 continue
@@ -535,6 +616,7 @@ def run_kernel(
                 _save_checkpoint(
                     ckpt_dir, round_i, board, toolkit.evidence,
                     getattr(planner, "_phase", 0), suspicious,
+                    status="concluded", message=chain.conclusion, chain=chain,
                 )
             return KernelResult(
                 status="concluded",
@@ -579,29 +661,33 @@ def run_kernel(
             pending=list(board.pending),
         )
         if stagnant >= 2:
+            msg = "连续两轮事实板无进展，移交人工"
             if ckpt_dir is not None:
                 _save_checkpoint(
                     ckpt_dir, round_i, board, toolkit.evidence,
                     getattr(planner, "_phase", 0), suspicious,
+                    status="handoff", message=msg,
                 )
             return KernelResult(
                 status="handoff",
                 fact_board=board,
                 evidence=toolkit.evidence,
-                message="连续两轮事实板无进展，移交人工",
+                message=msg,
                 rounds=round_i,
             )
 
+    msg = "预算耗尽（轮次）"
     if ckpt_dir is not None:
         _save_checkpoint(
             ckpt_dir, max_rounds, board, toolkit.evidence,
             getattr(planner, "_phase", 0), suspicious,
+            status="unfinished", message=msg,
         )
     return KernelResult(
         status="unfinished",
         fact_board=board,
         evidence=toolkit.evidence,
-        message="预算耗尽（轮次）",
+        message=msg,
         rounds=max_rounds,
     )
 
@@ -680,12 +766,17 @@ def _update_board_from_evidence(board: FactBoard, step: PlanStep, ev) -> None:
         ratio = float(nums.get("long_frame_wait_ratio", 0))
         gpu_wait = float(nums.get("long_frame_wait_gpu_ratio", 0))
         present = float(nums.get("long_frame_wait_present_ratio", 0))
+        gpu_known = float(nums.get("long_frame_wait_gpu_known", 1.0)) >= 1.0
         if ratio >= 0.35:
+            if gpu_known:
+                wait_detail = f"其中等 GPU 唤醒 {gpu_wait:.0%}"
+            else:
+                wait_detail = "等 GPU/呈现唤醒不可判（阻塞函数/唤醒源缺失，勿把 0 当排除）"
             board.confirmed.append(
                 FactItem(
                     text=(
-                        f"长帧内主线程 {ratio:.0%} 时间在等待，其中等 GPU 唤醒 {gpu_wait:.0%}"
-                        f"（呈现链路 swappy/present 覆盖 {present:.0%}）"
+                        f"长帧内主线程 {ratio:.0%} 时间在等待，{wait_detail}"
+                        f"（呈现链路 swappy/present 覆盖 {present:.0%}，≠ 等待时间占比）"
                     ),
                     evidence_ids=[ev.evidence_id],
                 )
@@ -907,7 +998,10 @@ def _update_board_from_evidence(board: FactBoard, step: PlanStep, ev) -> None:
         cur_dc = float(nums.get("dc", 0))
 
         bw_available = base_bw > 0 or cur_bw > 0
-        busy_available = base_busy > 0 or cur_busy > 0
+        busy_ok = float(nums.get("gpu_busy_assertable", 1.0)) >= 1.0
+        if "utilization" in str(nums.get("gpu_fill_missing") or "").lower():
+            busy_ok = False
+        busy_available = busy_ok and (base_busy > 0 or cur_busy > 0)
         bw_up = bw_available and cur_bw > base_bw * 1.2
         busy_up = busy_available and cur_busy >= 85 and cur_busy >= base_busy + 10
         particles_up = cur_particles >= max(base_particles * 1.5, base_particles + 500)
@@ -932,6 +1026,8 @@ def _update_board_from_evidence(board: FactBoard, step: PlanStep, ev) -> None:
         if pieces:
             if not bw_available:
                 pieces.append("带宽证据缺失(无 Snapdragon 数据)")
+            if not busy_ok:
+                pieces.append("Busy%不可判(缺utilization)")
             board.confirmed.append(
                 FactItem(
                     text="GPU 侧指标升高: " + ", ".join(pieces),
